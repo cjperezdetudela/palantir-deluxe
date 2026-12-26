@@ -272,7 +272,13 @@ function initSearch() {
   });
 }
 
+let catalogRequest;
+
 async function loadCatalog(category, page = 1) {
+  catalogRequest?.abort();
+  const request = new AbortController();
+  catalogRequest = request;
+  const { signal } = request;
   const grid = document.getElementById('mediaGrid');
   const sectionTitle = document.getElementById('sectionTitle');
   const genreBar = document.getElementById('genreFilterBar');
@@ -284,16 +290,17 @@ async function loadCatalog(category, page = 1) {
 
   try {
     if (category === 'top10') {
-      sectionTitle.textContent = '🔥 TOP 10 Palantir - Lo más popular';
-      const resp = await fetch('/api/top10');
+      sectionTitle.textContent = 'Top 10 de Palantir';
+      const resp = await fetch('/api/top10', { signal });
       const data = await resp.json();
+      if (signal.aborted) return;
       renderTop10(data);
       document.getElementById('paginationContainer').innerHTML = '';
       return;
     }
 
     if (category === 'watchlist') {
-      sectionTitle.textContent = currentSearch ? `Búsqueda en Pendientes: "${currentSearch}"` : '🔖 PENDIENTES DE VER (Mi Lista)';
+      sectionTitle.textContent = currentSearch ? `Búsqueda en Pendientes: "${currentSearch}"` : 'Pendientes';
       const list = getWatchlist();
       let filtered = list;
       if (currentSearch) {
@@ -322,18 +329,20 @@ async function loadCatalog(category, page = 1) {
       sectionTitle.textContent = currentSearch ? `Búsqueda en Colecciones: "${currentSearch}"` : 'Colecciones y Sagas';
       url = `/api/collections?page=${page}&limit=36${queryParam}`;
     } else if (category === 'novedades') {
-      sectionTitle.textContent = currentSearch ? `Búsqueda en Novedades: "${currentSearch}"` : '✨ ÚLTIMAS NOVEDADES Y ESTRENOS';
+      sectionTitle.textContent = currentSearch ? `Búsqueda en Novedades: "${currentSearch}"` : 'Novedades y estrenos';
       url = `/api/novedades?page=${page}&limit=36${queryParam}`;
     }
 
-    const resp = await fetch(url);
+    const resp = await fetch(url, { signal });
     const data = await resp.json();
     
+    if (signal.aborted) return;
     renderGrid(data, category);
     renderPagination(data);
   } catch (err) {
+    if (signal.aborted) return;
     console.error('Error cargando catálogo:', err);
-    grid.innerHTML = '<p style="text-align:center; padding: 3rem; color: #ef4444;">Error al cargar el contenido. Asegúrate de que el servidor backend esté ejecutándose.</p>';
+    grid.innerHTML = '<p style="text-align:center; padding: 3rem; color: #ef4444;">No se ha podido cargar el catálogo. Vuelve a intentarlo.</p>';
   }
 }
 
@@ -349,7 +358,7 @@ function renderTop10(data) {
     card.innerHTML = `
       <div class="card-poster-wrap">
         <span class="rank-badge">${rankStr}</span>
-        <img src="${item.poster}" alt="${item.title}" loading="lazy" onerror="this.onerror=null; this.src='/api/placeholder?text=${encodeURIComponent(item.title)}&type=poster';">
+        <img src="${item.poster}" alt="${item.title}" loading="lazy" decoding="async" onerror="this.onerror=null; this.src='/api/placeholder?text=${encodeURIComponent(item.title)}&type=poster';">
         <span class="card-badge" style="background: rgba(0,0,0,0.8); font-weight:700;">${typeLabel}</span>
       </div>
       <div class="card-body">
@@ -441,7 +450,7 @@ function renderGrid(data, category) {
             🔖
           </button>
         ` : ''}
-        <img src="${item.poster}" alt="${item.title}" loading="lazy" onerror="this.onerror=null; this.src='/api/placeholder?text=${encodeURIComponent(item.title)}&type=poster';">
+        <img src="${item.poster}" alt="${item.title}" loading="lazy" decoding="async" onerror="this.onerror=null; this.src='/api/placeholder?text=${encodeURIComponent(item.title)}&type=poster';">
         ${typeBadge}
       </div>
       <div class="card-body">
