@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Stremio · Palantir Deluxe</title>
+<link rel="stylesheet" href="/static/css/styles.css?v=ui2">
+<style>
+body{font-family:system-ui,sans-serif}
+header,section,.tools,.types{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
+header{padding:1rem 4%;background:#101217;justify-content:space-between}
+header a,.action{color:var(--accent-gold);text-decoration:none;font-weight:700}
+main{width:92%;max-width:1500px;margin:2rem auto}
+h1{font-size:clamp(1.6rem,4vw,2.4rem);letter-spacing:-.04em}
+p{line-height:1.55;color:#bbc1cc;margin:.6rem 0 1.2rem}
+.tools{margin:1rem 0}
+button,select,input,.action{font:inherit;background:#1a1e26;color:white;border:1px solid #383d46;border-radius:10px;padding:.65rem .9rem;min-height:44px;cursor:pointer;max-width:100%}
+input{cursor:text;flex:1 1 14rem;min-width:0}
+button[aria-pressed=true],.action{background:var(--accent-gold);color:#161515;font-weight:700}
+#status{font-size:.92rem;margin:1rem 0;color:#ced1d9}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(158px,46%),1fr));gap:clamp(.65rem,1.8vw,1.5rem)}
+.card{padding:0;text-align:left;justify-content:flex-start;align-items:stretch}
+.card-poster-wrap{display:grid;place-items:center;background:linear-gradient(145deg,#2c303a,#17191e);color:#ffce63}
+.card-body{display:grid;gap:.5rem}
+.card-title{white-space:normal;overflow-wrap:anywhere}
+dialog{margin:auto;width:min(92vw,580px);max-height:88dvh;border:1px solid #43444a;background:#171a20;color:white;border-radius:18px;padding:1.4rem}
+dialog::backdrop{background:#000c}
+dialog h2{margin:.65rem 0}
+dialog form{display:flex;justify-content:flex-end}
+dialog a{display:inline-block}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid #ffce63;outline-offset:3px}
+@media(max-width:580px){main{margin:1.2rem auto}select{width:100%}.types{flex:1}.types button{flex:1}}
+</style>
+</head>
+<body>
+<header><a href="/">‹ PALANTIR DELUXE</a><span>STREMIO</span></header>
+<main>
+<h1>Catálogos de Stremio</h1>
+<p>Explora las novedades y abre cada ficha en Stremio. La disponibilidad y el idioma dependen de tus complementos.</p>
+<div class="tools">
+<div class="types"><button id="movie" aria-pressed="true">Películas</button><button id="series" aria-pressed="false">Series</button></div>
+<select id="source" aria-label="Catálogo"></select>
+<input type="search" id="search" placeholder="Filtrar esta lista…" aria-label="Filtrar esta lista">
+<button id="refresh">Actualizar</button>
+</div>
+<div role="status" id="status"></div>
+<div id="grid"></div>
+</main>
+<dialog id="detail"><form method="dialog"><button>Cerrar ✕</button></form>
+<h2 id="title"></h2><p id="info"></p><p id="plot"></p>
+<a class="action" id="go" rel="noopener noreferrer" target="_blank">Abrir en Stremio ↗</a></dialog>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const source=byId('source'),grid=byId('grid'),statusLine=byId('status'),search=byId('search');
+const providers={
+ 'Streaming ES':'https://tmdb-streaming-services.orkestr.run/api/stremio',
+ 'TMDB':'https://tmdb.elfhosted.com',
+ 'Horror':'https://horror.debrid.in',
+ 'Cinemeta':'https://v3-cinemeta.strem.io'
+};
+function catalogs(type){
+ const movie=type==='movie',suffix=movie?'m':'s';
+ const es=['Streaming ES'];
+ const rows=[
+ [...es,'Estrenos en streaming','estrenos-streaming-es'],
+ [...es,'Populares en España','popular-es'],
+ [...es,'Mejor valoradas','top-rated-es'],
+ [...es,'En español',movie?'peliculas-es':'series-es'],
+ [...es,movie?'Cine europeo':'Programas y documentales',movie?'europeas-es':'programas-es'],
+ ['TMDB','Tendencias','tmdb.trending'],['TMDB','Últimos lanzamientos','tmdb.latest'],
+ ['Horror','Terror · Tendencias','h-sp-trending-'+suffix],
+ ['Horror','Terror · Este año','h-sp-year-'+suffix],
+ ['Horror','Terror · Slasher','h-sub-slasher-'+suffix],
+ ['Cinemeta','Populares','top'],['Cinemeta','Destacadas','imdbRating']
+ ];
+ for(const [key,name] of Object.entries({netflix:'Netflix',prime:'Prime Video',disney:'Disney+',max:'Max',appletv:'Apple TV+',skyshowtime:'SkyShowtime',filmin:'Filmin',movistar:'Movistar Plus+',flixole:'FlixOlé',rakuten:'Rakuten',rtve:'RTVE Play'}))
+ rows.push([...es,name,key+(movie?'-movies':'-series')]);
+ return rows;
+}
+let type='movie',request=0,controller,active=null;
+const ttl=3600000,cache=new Map();
+const clean=v=>typeof v==='string'||typeof v==='number'?String(v).trim():'';
+const normalize=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function parse(data,kind){
+ if(!Array.isArray(data?.metas))throw Error('Formato incorrecto');
+ const seen=new Set(),items=[];
+ for(const m of data.metas){
+  const id=clean(m?.id),name=clean(m?.name);
+  if(!name||!id||id.length>120||seen.has(id)||(m.type&&m.type!==kind))continue;
+  seen.add(id);
+  items.push({name,id,kind,poster:clean(m.poster),year:clean(m.releaseInfo)||clean(m.year),rating:clean(m.imdbRating),plot:clean(m.description)});
+ }
+ if(data.metas.length&&!items.length)throw Error('Sin fichas válidas');
+ return items;
+}
+function detail(item){
+ byId('title').textContent=item.name;
+ byId('info').textContent=[item.kind==='movie'?'Película':'Serie',item.year,item.rating&&'★ '+item.rating].filter(Boolean).join(' · ');
+ byId('plot').textContent=item.plot||'Consulta la ficha en Stremio para ver más información.';
+ const direct=/^(tt\d+|tmdb:\d+)$/.test(item.id);
+ byId('go').href='https://web.stremio.com/#/'+(direct?'detail/'+item.kind+'/'+item.id:'search?search='+encodeURIComponent(item.name));
+ byId('go').textContent=direct?'Abrir en Stremio ↗':'Buscar en Stremio ↗';
+ byId('detail').showModal();
+}
+function render(){
+ if(!active)return;
+ const q=normalize(search.value.trim());
+ const items=active.items.filter(m=>normalize(m.name).includes(q));
+ statusLine.textContent=(active.stale?'No se pudo actualizar. Última copia · ':'')+active.provider+' · '+items.length+' de '+active.items.length+' · Consulta '+new Date(active.time).toLocaleString('es-ES',{dateStyle:'short',timeStyle:'short'})+' · Actualización cada hora';
+ grid.replaceChildren();
+ if(!items.length){grid.textContent=q?'No hay coincidencias en esta lista.':'El proveedor no ha devuelto títulos.';return}
+ for(const item of items){
+  const card=document.createElement('button');card.className='card';
+  card.innerHTML='<span class="card-poster-wrap"></span><span class="card-body"><strong class="card-title"></strong><span class="card-meta"></span></span>';
+  const wrap=card.firstChild;
+  wrap.textContent='PALANTIR';
+  if(/^https:\/\//i.test(item.poster)){
+   const img=new Image();img.loading='lazy';img.decoding='async';img.alt='';img.referrerPolicy='no-referrer';
+   img.onerror=()=>wrap.replaceChildren('PALANTIR');img.src=item.poster;wrap.replaceChildren(img);
+  }
+  card.querySelector('strong').textContent=item.name;
+  card.querySelector('.card-meta').textContent=[item.year,item.rating&&'★ '+item.rating].filter(Boolean).join(' · ');
+  card.onclick=()=>detail(item);grid.append(card);
+ }
+}
+async function load(force=false){
+ const version=++request;
+ controller?.abort();controller=new AbortController();
+ const {signal}=controller,kind=type;
+ const [provider,,id]=catalogs(kind)[Number(source.value)];
+ const url=providers[provider]+'/catalog/'+kind+'/'+id+'.json';
+ const prev=cache.get(url);
+ active=prev||null;
+ if(prev){render();if(!force&&Date.now()-prev.time<ttl)return}
+ else grid.replaceChildren();
+ statusLine.textContent='Consultando '+provider+'…';
+ const timer=setTimeout(()=>{if(version===request)controller.abort()},15000);
+ try{
+  const res=await fetch(url,{signal,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
+  if(!res.ok)throw Error('Respuesta incorrecta');
+  const items=parse(await res.json(),kind);
+  if(version!==request)return;
+  if(!items.length&&prev?.items.length)throw Error('Respuesta vacía');
+  active={provider,time:Date.now(),items};cache.set(url,active);render();
+ }catch{
+  if(version!==request)return;
+  if(prev){active={...prev,stale:true};render()}
+  else statusLine.textContent='No se ha podido cargar '+provider+'. Pulsa Actualizar o elige otro catálogo.';
+ }finally{clearTimeout(timer)}
+}
+function switchType(next){
+ const selected=source.value||'0';type=next;
+ for(const id of ['movie','series'])byId(id).setAttribute('aria-pressed',String(type===id));
+ source.replaceChildren();
+ catalogs(type).forEach(([p,label],i)=>source.add(new Option(label+' · '+p,String(i))));
+ source.value=selected;search.value='';load();
+}
+byId('movie').onclick=()=>switchType('movie');byId('series').onclick=()=>switchType('series');
+source.onchange=()=>{search.value='';load()};search.oninput=render;byId('refresh').onclick=()=>load(true);
+function refreshIfDue(){if(!document.hidden&&(!active||Date.now()-active.time>=ttl))load(true)}
+document.addEventListener('visibilitychange',refreshIfDue);
+setInterval(refreshIfDue,ttl);
+switchType('movie');
+</script>
+</body></html>
