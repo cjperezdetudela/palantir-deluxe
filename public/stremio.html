@@ -63,11 +63,11 @@ summary{cursor:pointer;color:var(--accent-gold)}
 <dialog id="detail"><form method="dialog"><button>Cerrar ✕</button></form>
 <h2 id="title"></h2><p id="info"></p><p id="plot"></p><button id="saveTitle">+ Guardar en pendientes</button>
 <div id="episodes" class="tools" hidden><select id="season" aria-label="Temporada"></select><select id="episode" aria-label="Episodio"></select></div>
-<div id="message" role="status"></div>
+<p role="status" id="syncWarning" style="color:#ffcb78"></p><div id="message" role="status"></div>
 <div id="controls" hidden><select id="versions" aria-label="Versiones disponibles"></select>
-<button class="action" id="play">▶ Reproducir en Palantir</button></div>
+<button class="action" id="play">▶ Reproducir en Palantir</button> <button hidden id="restart">Desde el principio</button></div>
 <video id="screen" controls playsinline preload="none" hidden></video>
 <a class="action" id="signin" href="/" hidden>Iniciar sesión en Palantir</a>
 <button id="retry" hidden>Volver a consultar</button></dialog>
-<script src="/static/catalogos.js?v=todo4"></script>
+<script src="/static/catalogos.js?v=library1"></script>
 </body></html>

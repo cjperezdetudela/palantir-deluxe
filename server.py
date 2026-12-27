@@ -651,6 +651,86 @@ def login(req: LoginRequest):
                       httponly=True, secure=True, samesite="strict", path="/")
     return result
 
+# Private, account-scoped replication of watchlist and player checkpoints.
+from typing import Literal
+from pydantic import Field
+import hashlib
+
+class LibraryItem(BaseModel):
+    kind: Literal['movie','series']
+    id: str = Field(pattern=r'^(tt[0-9]+|tmdb:[0-9]+)$', max_length=50)
+    tmdb: str = Field(default='',pattern=r'^[0-9]{0,15}$')
+    name: str = Field(max_length=350)
+    year: str = Field(default='',max_length=32)
+    rating: str = Field(default='',max_length=16)
+    poster: str = Field(default='',pattern=r'^(https://[^@?#]+)?$',max_length=1024)
+
+class LibraryRow(BaseModel):
+    item: LibraryItem
+    list: Literal['progress','saved']
+    uid: str = Field(pattern=r'^[a-f0-9-]{36}$')
+    stamp: int = Field(ge=1)
+    deleted: bool = False
+    season: int = Field(default=0,ge=0,le=99999)
+    episode: int = Field(default=0,ge=0,le=999999)
+    position: int = Field(default=0,ge=0,le=604800)
+    duration: int = Field(default=0,ge=0,le=604800)
+
+class LibrarySync(BaseModel):
+    scope: str = Field(max_length=64)
+    generation: str = Field(max_length=64)
+    revision: str = Field(default='',max_length=64)
+    rows: list[LibraryRow] = Field(max_length=40)
+
+def library_identity(row):
+    m = row.item
+    return row.list+':'+m.kind+':'+('tmdb:'+m.tmdb if m.tmdb else m.id)
+
+import requests
+
+LIBRARY_ENDPOINT = 'https://pnwvpyupgqwwwkjacimt.supabase.co/rest/v1/rpc/palantir_sync'
+LIBRARY_PUBLIC_KEY = 'sb_publishable_e5oBehB3Y4Y2joSwrlrAIA_be5xutIK'
+LIBRARY_TOKEN = os.environ.get('PALANTIR_LIBRARY_TOKEN','').strip()
+
+if len(LIBRARY_TOKEN)>=32:
+    # Non-secret registration fingerprint. The token stays in Render.
+    print('Library fingerprint:',hashlib.sha256(LIBRARY_TOKEN.encode()).hexdigest(),flush=True)
+
+def library_store(scope, rows, revision):
+    if len(LIBRARY_TOKEN)<32:
+        raise HTTPException(503,'Configuración de biblioteca pendiente')
+    batch={}
+    for row in rows:
+        key=library_identity(row)
+        prev=batch.get(key)
+        if not prev or (row.stamp,row.uid)>(prev.stamp,prev.uid):
+            batch[key]=row
+    updates=[dict(r.model_dump(),identity=k) for k,r in batch.items()]
+    try:
+        response=requests.post(LIBRARY_ENDPOINT,
+            headers={'apikey':LIBRARY_PUBLIC_KEY,'x-palantir-token':LIBRARY_TOKEN},
+            json={'p_scope':scope,'p_rows':updates,'p_revision':revision},
+            timeout=(3,7),allow_redirects=False)
+        if response.status_code!=200:
+            raise ValueError()
+        data=response.json()
+        if not isinstance(data,dict) or data.get('scope')!=scope or not isinstance(data.get('rows'),list):
+            raise ValueError()
+        return data
+    except (requests.RequestException,ValueError):
+        raise HTTPException(503,'Biblioteca temporalmente no disponible') from None
+
+@app.post('/api/account/library')
+def sync_library(req: LibrarySync, request: Request):
+    if not has_session(request):
+        raise HTTPException(401,'Inicia sesión')
+    scope=hashlib.sha256(('palantir-library:'+APP_USERNAME).encode()).hexdigest()[:32]
+    if req.rows and req.scope!=scope:
+        raise HTTPException(409,'Vuelve a iniciar sesión')
+    if any(r.stamp>time.time()*1000+300000 for r in req.rows):
+        raise HTTPException(400,'Revisa el reloj del dispositivo')
+    return library_store(scope,req.rows,req.revision)
+
 @app.get("/api/auth/check")
 def check_auth(request: Request):
     return {"authenticated":has_session(request)}
