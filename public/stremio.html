@@ -48,10 +48,9 @@ summary{cursor:pointer;color:var(--accent-gold)}
 <main>
 <h1>Catálogos de Stremio</h1>
 <p>Reproduce aquí las versiones disponibles con AllDebrid. La disponibilidad depende de cada fuente.</p>
-<details id="setup"><summary id="providerStatus">Configurar Torrentio AD</summary>
-<p>Se priorizan el castellano de España y 1080p. Para añadir Torrentio AD, copia la dirección desde «Compartir» en tus complementos y pégala aquí. Se consulta directamente al proveedor. La configuración permanece en esta pestaña hasta que la cierres o pulses Desconectar. No compartas la dirección por chat.</p>
-<div class="tools"><input type="password" id="manifest" autocomplete="off" placeholder="Torrentio AD · dirección privada del complemento" aria-label="Dirección privada del complemento">
-<button id="attach">Conectar</button><button id="detach">Desconectar</button></div><div role="status" id="setupStatus"></div></details>
+<details id="setup"><summary id="providerStatus">Torrentio AD · Cuenta de Palantir</summary>
+<p>La configuración de tu cuenta se carga al iniciar sesión. Se priorizan el castellano de España y 1080p.</p>
+<button id="sync">Volver a sincronizar</button> <a class="action" href="/" id="loginLink" hidden>Iniciar sesión</a><p role="status" id="setupStatus"></p></details>
 <div class="tools">
 <div class="types"><button id="movie" aria-pressed="true">Películas</button><button id="series" aria-pressed="false">Series</button></div>
 <select id="source" aria-label="Catálogo"></select>
@@ -144,30 +143,44 @@ function rankSources(entries){
 function isTorrentio(base){
  return !!base&&new URL(base).origin==='https://torrentio.strem.fun';
 }
-function readAddon(){
+let syncId=0;
+function notice(title,note,login=false){
+ byId('providerStatus').textContent=title;
+ byId('setupStatus').textContent=note;
+ byId('loginLink').hidden=!login;
+}
+async function syncAccount(){
+ const id=++syncId;
+ addon='';
  try{
-  const v=sessionStorage.getItem('palantirPlaybackAddon');
-  return v&&safeURL(v)&&v.endsWith('/')&&localStorage.getItem('palantir_auth_token')?v:'';
- }catch{return ''}
+  const result=await json('/api/account/torrentio',AbortSignal.timeout(15000));
+  if(id!==syncId)return false;
+  if(!result.manifest){
+   notice('Torrentio AD · Sin configurar','No hay un proveedor guardado en la cuenta.');
+   return false;
+  }
+  const link=safeURL(result.manifest);
+  if(!isTorrentio(link)||!link.endsWith('/manifest.json'))throw Error();
+  addon=link.slice(0,-'manifest.json'.length);
+  notice('Torrentio AD · Sincronizado','Castellano y 1080p preferentes.');
+  return true;
+ }catch(e){
+  if(id!==syncId)return false;
+  if(e.message==='401')notice('Torrentio AD · Inicia sesión','Accede con tu cuenta de Palantir.',true);
+  else notice('Torrentio AD · Sin conexión','Vuelve a sincronizar en unos instantes.');
+  return false;
+ }
 }
-function disconnect(){
- setupRequest++;addon='';
- try{sessionStorage.removeItem('palantirPlaybackAddon')}catch{}
- byId('manifest').value='';
- byId('setupStatus').textContent='Complemento desconectado.';
- byId('providerStatus').textContent='Configurar Torrentio AD';
- if(byId('detail').open)byId('detail').close();
-}
-let setupRequest=0;
-function showProvider(){
- const label=isTorrentio(addon)?'Torrentio AD':new URL(addon).hostname;
- byId('setupStatus').textContent=label+' · Conectado en esta pestaña';
- byId('providerStatus').textContent=label+' · Castellano y 1080p preferentes';
-}
-window.addEventListener('storage',e=>{if(e.key==='palantir_auth_token'||e.key===null)disconnect()});
-addon=readAddon();
-if(addon)showProvider();
-
+byId('sync').onclick=syncAccount;
+try{sessionStorage.removeItem('palantirPlaybackAddon')}catch{}
+window.addEventListener('storage',e=>{
+ if(e.key==='palantir_auth_token'||e.key===null){
+  addon='';syncId++;
+  if(byId('detail').open)byId('detail').close();
+  syncAccount();
+ }
+});
+window.addEventListener('pageshow',()=>syncAccount());
 function stopMedia(){
  video.onerror=null;video.onplaying=null;
  video.pause();video.removeAttribute('src');video.load();video.hidden=true;
@@ -184,7 +197,7 @@ async function json(url,signal){
  signal.addEventListener('abort',cancel,{once:true});
  const timer=setTimeout(cancel,25000);
  try{
- const r=await fetch(url,{signal:timeout.signal,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error'});
+ const r=await fetch(url,{signal:timeout.signal,credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error'});
  if(!r.ok)throw Error(String(r.status));
  return await r.json();
  }finally{clearTimeout(timer);signal.removeEventListener("abort",cancel)}
@@ -218,9 +231,11 @@ async function detail(item){
  if(!token){byId('signin').hidden=false;message.textContent='Inicia sesión en Palantir y vuelve a abrir la ficha.';return}
  message.textContent='Comprobando disponibilidad…';
  try{
-  const auth=await json('/api/auth/check?token='+encodeURIComponent(token),signal);
+  const auth=await json('/api/auth/check',signal);
   if(ticket!==session)return;
   if(!auth.authenticated){byId('signin').hidden=false;message.textContent='Vuelve a iniciar sesión en Palantir.';return}
+  await syncAccount();
+  if(ticket!==session)return;
   if(!/^(tt\d+|tmdb:\d+)$/.test(item.id))throw Error('id');
   const provider=item.id.startsWith('tt')?'Cinemeta':'TMDB';
   let meta=null,local=null,failed=false;
@@ -282,7 +297,7 @@ async function findVersions(partial=false){
  if(ticket!==session)return;
  choices=rankSources(found);
  if(!choices.length){
-  message.textContent=addonIssue+(partial?'No se pudieron consultar todas las fuentes. ':'')+'Sin vídeo compatible para esta selección.'+(!addon?' Puedes conectar un complemento con AllDebrid.':'');
+  message.textContent=addonIssue+(partial?'No se pudieron consultar todas las fuentes. ':'')+'Sin vídeo compatible para esta selección.'+(!addon?' Revisa la sincronización de tu cuenta.':'');
   return;
  }
  choices.forEach((v,i)=>versions.add(new Option((i+1)+' · '+v.label,i)));
@@ -319,27 +334,6 @@ async function playHere(){
 versions.onchange=cancelPlay;byId('play').onclick=playHere;
 byId('detail').onclose=()=>{resetPlayback();selected=null;library=metadata=null};
 byId('retry').onclick=()=>detail(selected);
-byId('attach').onclick=async()=>{
- const number=++setupRequest;
- const input=byId('manifest'),note=byId('setupStatus');
- const url=safeURL(input.value.trim().replace(/^stremio:\/\//i,'https://'));
- input.value='';
- if(!localStorage.getItem('palantir_auth_token')){note.textContent='Inicia sesión en Palantir antes de conectar.';return}
- if(!url.endsWith('/manifest.json')){note.textContent='Introduce una dirección HTTPS que termine en /manifest.json.';return}
- try{
-  const base=url.slice(0,-'manifest.json'.length);
-  if(isTorrentio(base)&&!/alldebrid/i.test(base))throw Error();
-  note.textContent='Verificando el complemento…';
-  const man=await json(url,AbortSignal.timeout(15000));
-  if(number!==setupRequest)return;
-  if(isTorrentio(base)&&!/torrentio/i.test(man.name||''))throw Error();
-  if(!man.resources?.some(r=>(r.name||r)==='stream'))throw Error();
-  addon=base;
-  showProvider();
-  try{sessionStorage.setItem('palantirPlaybackAddon',addon)}catch{note.textContent+=' · Hasta recargar'}
- }catch{if(number===setupRequest)note.textContent='No se pudo verificar el complemento. Comprueba su dirección y AllDebrid.'}
-};
-byId('detach').onclick=disconnect;
 function render(){
  if(!active)return;
  const q=normalize(search.value.trim());
