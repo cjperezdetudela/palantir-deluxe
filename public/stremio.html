@@ -48,9 +48,9 @@ summary{cursor:pointer;color:var(--accent-gold)}
 <main>
 <h1>Catálogos de Stremio</h1>
 <p>Reproduce aquí las versiones disponibles con AllDebrid. La disponibilidad depende de cada fuente.</p>
-<details id="setup"><summary>Fuentes de reproducción · AllDebrid</summary>
-<p>Para la biblioteca local, vincula AllDebrid en <a href="/" style="color:#ffce63">Palantir</a>. Para ampliar las fuentes, puedes conectar un complemento de vídeo que ya tengas configurado con AllDebrid. Usa solo enlaces de confianza. La dirección se mantiene en esta pestaña hasta recargar y se consulta directamente al proveedor.</p>
-<div class="tools"><input type="password" id="manifest" autocomplete="off" placeholder="Dirección privada del complemento · manifest.json" aria-label="Dirección privada del complemento">
+<details id="setup"><summary id="providerStatus">Configurar Torrentio AD</summary>
+<p>Se priorizan el castellano de España y 1080p. Para añadir Torrentio AD, copia la dirección desde «Compartir» en tus complementos y pégala aquí. Se consulta directamente al proveedor. La configuración permanece en esta pestaña hasta que la cierres o pulses Desconectar. No compartas la dirección por chat.</p>
+<div class="tools"><input type="password" id="manifest" autocomplete="off" placeholder="Torrentio AD · dirección privada del complemento" aria-label="Dirección privada del complemento">
 <button id="attach">Conectar</button><button id="detach">Desconectar</button></div><div role="status" id="setupStatus"></div></details>
 <div class="tools">
 <div class="types"><button id="movie" aria-pressed="true">Películas</button><button id="series" aria-pressed="false">Series</button></div>
@@ -120,6 +120,54 @@ let session=0,job,addon='',selected,choices=[],metadata,library;
 function safeURL(raw){
  try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}
 }
+function versionInfo(text){
+ const t=normalize(text);
+ const latin=/\b(latino(?:americano)?|latam|latin|lat|es[-_. ](?:419|mx|ar))\b|🇲🇽|🇦🇷/.test(t);
+ const cast=/\b(castellano|castilian|cast|es[-_. ]es|espana|espanol de espana|spanish spain)\b/.test(t);
+ const spanish=/\b(spa|esp|espanol|spanish)\b|🇪🇸/.test(t);
+ const language=cast?0:latin?2:spanish?1:3;
+ const quality=/\b(1080[pi]?|full[ ._-]?hd|fhd)\b/.test(t)?0:/\b720p?\b/.test(t)?1:/\b(4k|2160p?|uhd)\b/.test(t)?2:3;
+ return {language,quality};
+}
+function priority(a,b){
+ return a.language-b.language||a.quality-b.quality||Number(!!b.torrentio)-Number(!!a.torrentio);
+}
+function rankSources(entries){
+ for(const entry of entries){
+  Object.assign(entry,versionInfo(entry.label));
+  const prefix=['Castellano','Español · variante sin confirmar','Latino','Idioma sin confirmar'][entry.language];
+  const res=['1080','720p','4K',''][entry.quality];
+  entry.label=[prefix,res,entry.label].filter(Boolean).join(' · ');
+ }
+ return entries.sort(priority);
+}
+function isTorrentio(base){
+ return !!base&&new URL(base).origin==='https://torrentio.strem.fun';
+}
+function readAddon(){
+ try{
+  const v=sessionStorage.getItem('palantirPlaybackAddon');
+  return v&&safeURL(v)&&v.endsWith('/')&&localStorage.getItem('palantir_auth_token')?v:'';
+ }catch{return ''}
+}
+function disconnect(){
+ setupRequest++;addon='';
+ try{sessionStorage.removeItem('palantirPlaybackAddon')}catch{}
+ byId('manifest').value='';
+ byId('setupStatus').textContent='Complemento desconectado.';
+ byId('providerStatus').textContent='Configurar Torrentio AD';
+ if(byId('detail').open)byId('detail').close();
+}
+let setupRequest=0;
+function showProvider(){
+ const label=isTorrentio(addon)?'Torrentio AD':new URL(addon).hostname;
+ byId('setupStatus').textContent=label+' · Conectado en esta pestaña';
+ byId('providerStatus').textContent=label+' · Castellano y 1080p preferentes';
+}
+window.addEventListener('storage',e=>{if(e.key==='palantir_auth_token'||e.key===null)disconnect()});
+addon=readAddon();
+if(addon)showProvider();
+
 function stopMedia(){
  video.onerror=null;video.onplaying=null;
  video.pause();video.removeAttribute('src');video.load();video.hidden=true;
@@ -211,26 +259,35 @@ async function findVersions(partial=false){
  const ticket=resetPlayback(),signal=job.signal,item=selected;
  message.textContent='Buscando versiones…';
  const rows=rowsFor(item,library,season.value,episode.value);
+ let addonIssue="";
  const found=rows.filter(r=>r.link).map(r=>({link:r.link,label:['Palantir',r.audio,r.quality,r.info].filter(Boolean).join(' · ').slice(0,125)}));
  if(addon){
   try{
    const id=streamId(item,metadata,season.value,episode.value);
    const answer=await json(addon+'stream/'+item.kind+'/'+id+'.json',signal);
+   const torrentio=isTorrentio(addon);
+   const seen=new Set();
    for(const r of answer.streams||[]){
     const url=safeURL(r.url);
-    if(url&&!r.behaviorHints?.proxyHeaders)found.push({url,label:('Complemento · '+[r.name,r.title||r.description].filter(Boolean).join(' · ')).replace(/https?:\/\/\S+/g,'').slice(0,140)});
+    if(!url||seen.has(url)||r.behaviorHints?.proxyHeaders)continue;
+    const desc=[r.name,r.title||r.description].filter(Boolean).join(' · ');
+    if(torrentio&&!/\[AD\+\]/i.test(r.name||''))continue;
+    seen.add(url);
+    const label=(torrentio?'Torrentio AD':'Complemento')+' · '+desc.replace(/https?:\/\/\S+/gi,'').replace(/\s+/g,' ').slice(0,320);
+    found.push({url,label,torrentio});
    }
-  }catch{partial=true}
+   if(torrentio&&!seen.size)addonIssue='Torrentio AD no ha devuelto versiones listas para reproducir. ';
+  }catch{partial=true;addonIssue='No se pudo consultar el complemento. '}
  }
  if(ticket!==session)return;
- choices=found;
+ choices=rankSources(found);
  if(!choices.length){
-  message.textContent=(partial?'No se pudieron consultar todas las fuentes. ':'')+'Sin vídeo compatible para esta selección.'+(!addon?' Puedes conectar un complemento con AllDebrid.':'');
+  message.textContent=addonIssue+(partial?'No se pudieron consultar todas las fuentes. ':'')+'Sin vídeo compatible para esta selección.'+(!addon?' Puedes conectar un complemento con AllDebrid.':'');
   return;
  }
  choices.forEach((v,i)=>versions.add(new Option((i+1)+' · '+v.label,i)));
  byId('controls').hidden=false;
- message.textContent=partial?'Algunas fuentes no han respondido.':'Elige una versión para reproducir aquí.';
+ message.textContent=addonIssue+(partial?'Algunas fuentes no han respondido. ':'')+'Prioridad: castellano y 1080p. Comprueba el audio al reproducir.';
 }
 function cancelPlay(){
  session++;job?.abort();job=new AbortController();stopMedia();message.textContent='';
@@ -263,18 +320,26 @@ versions.onchange=cancelPlay;byId('play').onclick=playHere;
 byId('detail').onclose=()=>{resetPlayback();selected=null;library=metadata=null};
 byId('retry').onclick=()=>detail(selected);
 byId('attach').onclick=async()=>{
+ const number=++setupRequest;
  const input=byId('manifest'),note=byId('setupStatus');
  const url=safeURL(input.value.trim().replace(/^stremio:\/\//i,'https://'));
  input.value='';
+ if(!localStorage.getItem('palantir_auth_token')){note.textContent='Inicia sesión en Palantir antes de conectar.';return}
  if(!url.endsWith('/manifest.json')){note.textContent='Introduce una dirección HTTPS que termine en /manifest.json.';return}
  try{
+  const base=url.slice(0,-'manifest.json'.length);
+  if(isTorrentio(base)&&!/alldebrid/i.test(base))throw Error();
+  note.textContent='Verificando el complemento…';
   const man=await json(url,AbortSignal.timeout(15000));
+  if(number!==setupRequest)return;
+  if(isTorrentio(base)&&!/torrentio/i.test(man.name||''))throw Error();
   if(!man.resources?.some(r=>(r.name||r)==='stream'))throw Error();
-  addon=url.slice(0,-'manifest.json'.length);
-  note.textContent='Conectado en esta pestaña · '+new URL(url).hostname;
- }catch{note.textContent='No se pudo validar el complemento de reproducción.'}
+  addon=base;
+  showProvider();
+  try{sessionStorage.setItem('palantirPlaybackAddon',addon)}catch{note.textContent+=' · Hasta recargar'}
+ }catch{if(number===setupRequest)note.textContent='No se pudo verificar el complemento. Comprueba su dirección y AllDebrid.'}
 };
-byId('detach').onclick=()=>{addon='';byId('manifest').value='';byId('setupStatus').textContent='Complemento desconectado.'};
+byId('detach').onclick=disconnect;
 function render(){
  if(!active)return;
  const q=normalize(search.value.trim());
