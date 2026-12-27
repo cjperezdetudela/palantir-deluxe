@@ -177,7 +177,8 @@ window.addEventListener('storage',e=>{
  if(e.key==='palantir_auth_token'||e.key===null){
   addon='';syncId++;
   if(byId('detail').open)byId('detail').close();
-  syncAccount();
+  if(e.newValue)syncAccount();
+  else notice('Torrentio AD · Inicia sesión','Accede con tu cuenta de Palantir.',true);
  }
 });
 window.addEventListener('pageshow',()=>syncAccount());
