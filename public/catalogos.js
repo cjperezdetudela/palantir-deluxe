@@ -47,7 +47,7 @@ function parse(data,kind){
  return items;
 }
 const video=byId('screen'),message=byId('message'),versions=byId('versions'),season=byId('season'),episode=byId('episode');
-let session=0,job,addon='',selected,choices=[],metadata,library;
+let session=0,job,addon='',selected,choices=[],metadata;
 function safeURL(raw){
  try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}
 }
@@ -135,11 +135,7 @@ async function json(url,signal){
  return await r.json();
  }finally{clearTimeout(timer);signal.removeEventListener("abort",cancel)}
 }
-function tmdbKey(item,meta){
- const n=item.id.match(/^tmdb:(\d+)$/)?.[1]||item.tmdb||meta?.moviedb_id||meta?.tmdb_id;
- return /^[1-9]\d*$/.test(String(n))?String(n):'';
-}
-function episodeMap(local,meta){
+function episodeMap(meta){
  const map=new Map();
  function add(s,e){
   s=Number(s);e=Number(e);
@@ -147,14 +143,14 @@ function episodeMap(local,meta){
   if(!map.has(s))map.set(s,new Set());
   map.get(s).add(e);
  }
- for(const [s,rows] of Object.entries(local?.seasons||{}))for(const r of rows)add(s,r.episode);
+
  for(const v of meta?.videos||[])add(v.season,v.episode??v.number);
  return map;
 }
 const numeric=(a,b)=>a-b;
 async function detail(item){
  const ticket=resetPlayback(),signal=job.signal;
- selected=item;metadata=library=null;
+ selected=item;metadata=null;updatePending();
  byId('title').textContent=item.name;
  byId('info').textContent=[item.kind==='movie'?'Película':'Serie',item.year,item.rating&&'★ '+item.rating].filter(Boolean).join(' · ');
  byId('plot').textContent=item.plot||'';
@@ -171,19 +167,22 @@ async function detail(item){
   if(ticket!==session)return;
   if(!/^(tt\d+|tmdb:\d+)$/.test(item.id))throw Error('id');
   const provider=item.id.startsWith('tt')?'Cinemeta':'TMDB';
-  let meta=null,local=null,failed=false;
+  let meta=null,failed=false;
   try{meta=(await json(providers[provider]+'/meta/'+item.kind+'/'+item.id+'.json',signal)).meta}catch{failed=true}
   if(ticket!==session)return;
-  const key=tmdbKey(item,meta);
-  if(key){
-   try{local=await json('/api/'+item.kind+'/'+key,signal)}
-   catch(e){if(e.message!=='404')failed=true}
+  if(item.kind==='series'&&!episodeMap(meta).size){
+   const other=item.id.startsWith('tt')?'TMDB':'Cinemeta';
+   const alt=other==='TMDB'?(item.tmdb||meta?.moviedb_id?'tmdb:'+(item.tmdb||meta.moviedb_id):item.id):meta?.imdb_id;
+   if(alt)try{
+    const extra=(await json(providers[other]+'/meta/series/'+alt+'.json',signal)).meta;
+    if(extra?.videos?.length){meta={...meta,...extra};failed=false}
+   }catch{failed=true}
   }
   if(ticket!==session)return;
-  library=local;metadata=meta;
-  byId('plot').textContent=item.plot||local?.plot||meta?.description||'';
+  metadata=meta;
+  byId('plot').textContent=item.plot||meta?.description||'';
   if(item.kind==='movie'){await findVersions(failed);return}
-  const map=episodeMap(local,meta);
+  const map=episodeMap(meta);
   if(!map.size){message.textContent=failed?'No se han podido consultar los episodios.':'Esta serie aún no tiene episodios identificados.';return}
   byId('episodes').hidden=false;season.replaceChildren();
   for(const s of [...map.keys()].sort((a,b)=>(a===0)-(b===0)||a-b))season.add(new Option(s?'Temporada '+s:'Especiales',s));
@@ -196,9 +195,6 @@ async function detail(item){
  }catch{if(ticket===session)message.textContent='No se ha podido identificar la ficha. Vuelve a intentarlo.'}
  finally{if(selected===item&&byId('detail').open)byId('retry').hidden=false}
 }
-function rowsFor(item,db,s,e){
- return item.kind==='movie'?(db?.links||[]):(db?.seasons?.[s]||[]).filter(r=>Number(r.episode)===Number(e));
-}
 function streamId(item,meta,s,e){
  const base=item.id.startsWith('tt')?item.id:(/^tt\d+$/.test(meta?.imdb_id)?meta.imdb_id:item.id);
  return item.kind==='series'?base+':'+s+':'+e:base;
@@ -206,9 +202,7 @@ function streamId(item,meta,s,e){
 async function findVersions(partial=false){
  const ticket=resetPlayback(),signal=job.signal,item=selected;
  message.textContent='Buscando versiones…';
- const rows=rowsFor(item,library,season.value,episode.value);
- let addonIssue="";
- const found=rows.filter(r=>r.link).map(r=>({link:r.link,label:['Palantir',r.audio,r.quality,r.info].filter(Boolean).join(' · ').slice(0,125)}));
+ const found=[];let addonIssue="";
  if(addon){
   try{
    const id=streamId(item,metadata,season.value,episode.value);
@@ -247,13 +241,7 @@ async function playHere(){
  const ticket=session,signal=job.signal;
  message.textContent='Preparando el vídeo…';
  try{
-  let src=choice.url;
-  if(choice.link){
-   const response=await json('/api/resolve?link='+encodeURIComponent(choice.link),signal);
-   if(ticket!==session)return;
-   if(!response.debrid_unlocked){message.textContent='AllDebrid no ha desbloqueado esta fuente. Comprueba tu conexión en Palantir o elige otra versión.';return}
-   src=safeURL(response.stream_url);
-  }
+  const src=choice.url;
   if(!src)throw Error();
   video.hidden=false;
   video.onerror=()=>{if(ticket===session&&video.error)message.textContent='El navegador no puede leer esta versión. Prueba otra fuente o formato.'};
@@ -265,7 +253,7 @@ async function playHere(){
  }
 }
 versions.onchange=cancelPlay;byId('play').onclick=playHere;
-byId('detail').onclose=()=>{resetPlayback();selected=null;library=metadata=null};
+byId('detail').onclose=()=>{resetPlayback();selected=null;metadata=null};
 byId('retry').onclick=()=>detail(selected);
 function render(){
  if(!active)return;
@@ -273,11 +261,12 @@ function render(){
  const items=active.items.filter(m=>(!host||type==='all'||type===m.kind)&&normalize(m.name).includes(q));
  statusLine.textContent=(active.stale?'No se pudo actualizar. Última copia · ':'')+active.provider+' · '+items.length+' de '+active.items.length+' · Consulta '+new Date(active.time).toLocaleString('es-ES',{dateStyle:'short',timeStyle:'short'})+' · Actualización cada hora';
  if(host){
-  const count=k=>active.items.filter(m=>m.kind===k).length;
-  statusLine.textContent=(active.warning||'')+count('movie')+' películas · '+count('series')+' series · Streaming ES · '+new Date(active.time).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
+  const count=k=>items.filter(m=>m.kind===k).length;
+  statusLine.textContent=[active.warning,count('movie')+' películas',count('series')+' series',active.provider].filter(Boolean).join(' · ');
  }
  grid.replaceChildren();
- if(!items.length){grid.textContent=q?'No hay coincidencias en esta lista.':'El proveedor no ha devuelto títulos.';return}
+ if(!items.length){grid.textContent=page==='watchlist'&&!q?'Guarda títulos desde sus fichas para verlos aquí.':q||query?'No hay coincidencias en esta lista.':'El proveedor no ha devuelto títulos.';return}
+ let ranks={movie:0,series:0};
  for(const item of items){
   const card=document.createElement('button');card.className='card';
   card.innerHTML='<span class="card-poster-wrap"></span><span class="card-body"><strong class="card-title"></strong><span class="card-meta"></span></span>';
@@ -287,47 +276,123 @@ function render(){
    const img=new Image();img.loading='lazy';img.decoding='async';img.alt='';img.referrerPolicy='no-referrer';
    img.onerror=()=>wrap.replaceChildren('PALANTIR');img.src=item.poster;wrap.replaceChildren(img);
   }
-  card.querySelector('strong').textContent=item.name;
+  card.querySelector('strong').textContent=(page==='top10'&&!query?'#'+(++ranks[item.kind])+' · ':'')+item.name;
   card.querySelector('.card-meta').textContent=[host?(item.kind==='movie'?'Película':'Serie'):'',item.year,item.rating&&'★ '+item.rating].filter(Boolean).join(' · ');
   card.onclick=()=>detail(item);grid.append(card);
  }
 }
-async function loadPremieres(force=false){
+const genres={Action:'Acción',Adventure:'Aventura',Animation:'Animación',Biography:'Biografía',Comedy:'Comedia',Crime:'Crimen',Documentary:'Documental',Drama:'Drama',Family:'Familiar',Fantasy:'Fantasía',History:'Historia',Horror:'Terror',Mystery:'Misterio',Romance:'Romance','Sci-Fi':'Ciencia ficción',Sport:'Deporte',Thriller:'Thriller',War:'Bélico',Western:'Wéstern'};
+const topics={a24:'A24',asian:'Terror asiático',cult:'Cine de culto',gems:'Joyas ocultas',jhorror:'Terror japonés','sub-psychological':'Terror psicológico','sub-whodunit':'Misterios y detectives'};
+const titles={estrenos:'Estrenos en streaming',pelis:'Películas',series:'Series',colecciones:'Colecciones',top10:'Top 10 en España',novedades:'Novedades de TMDB',watchlist:'Pendientes'};
+const hints={estrenos:'Nuevas incorporaciones a plataformas en España.',pelis:'Elige una lista, una plataforma o un género.',series:'Elige una lista, una plataforma o un género.',colecciones:'Explora por plataforma o por tema.',top10:'Los diez primeros títulos de la lista de populares de Streaming ES para cada formato.',novedades:'Últimos lanzamientos de cine y televisión.',watchlist:'Tu lista en este navegador. Las fichas se consultan en Stremio.'};
+let page='',query='',offset=0,more=false;
+function keyOf(m){return m.kind+':'+(m.tmdb?'tmdb:'+m.tmdb:m.id)}
+function pending(){
+ let data=[];
+ try{data=JSON.parse(localStorage.getItem('palantir_watchlist')||'[]')}catch{}
+ if(!Array.isArray(data))return [];
+ return data.filter(m=>m&&(m.id||m.tmdb)).map(m=>({...m,id:m.id||'tmdb:'+m.tmdb,kind:m.kind||m.type||'movie',name:m.name||m.title||'Sin título'}));
+}
+function updatePending(){
+ const badge=document.getElementById('watchlistCountBadge'),list=pending();
+ if(badge){badge.textContent=list.length;badge.style.display=list.length?'inline-block':'none'}
+ if(selected)byId('saveTitle').textContent=list.some(m=>keyOf(m)===keyOf(selected)||m.id===selected.id&&m.kind===selected.kind)?'Quitar de pendientes':'+ Guardar en pendientes';
+}
+byId('saveTitle').onclick=()=>{
+ if(!selected)return;
+ const list=pending(),idx=list.findIndex(m=>keyOf(m)===keyOf(selected)||m.id===selected.id&&m.kind===selected.kind);
+ if(idx<0)list.unshift({...selected,title:selected.name,type:selected.kind});else list.splice(idx,1);
+ try{localStorage.setItem('palantir_watchlist',JSON.stringify(list))}catch{message.textContent='No se ha podido guardar la lista en este navegador.';return}
+ updatePending();if(page==='watchlist')load();
+};
+window.addEventListener('storage',e=>{if(e.key==='palantir_watchlist'){updatePending();if(page==='watchlist')load()}});
+function plan(){
+ const kinds=page==='pelis'?['movie']:page==='series'?['series']:['movie','series'];
+ const pick=source.value,skip=offset?'skip='+offset:'';
+ if(query)return kinds.flatMap(k=>[['Cinemeta',k,'top','search='+encodeURIComponent(query)],['TMDB',k,'tmdb.search','search='+encodeURIComponent(query)]]);
+ return kinds.flatMap(k=>{
+  if(pick.startsWith('topic-')){
+   const t=pick.slice(6);
+   return k==='series'?[]:[['Horror',k,'h-'+(t.startsWith('sub-')?t:'sp-'+t)+'-m','']];
+  }
+  if(pick.startsWith('genre-'))return [['Cinemeta',k,'top',['genre='+pick.slice(6),skip].filter(Boolean).join('&')]];
+  const n=page==='estrenos'?0:page==='top10'?1:page==='novedades'?6:Number(pick||1);
+  const [provider,,id]=catalogs(k)[n];
+  return [[provider,k,id,skip]];
+ });
+}
+async function loadSection(force=false,append=false){
  if(host.hidden)return;
- if(!force&&active&&Date.now()-active.time<ttl&&!active.warning){render();return}
  const version=++request;
  controller?.abort();controller=new AbortController();
  const signal=controller.signal;
- statusLine.textContent='Consultando estrenos de cine y series…';
- const timer=setTimeout(()=>{if(version===request)controller.abort()},15000);
- const kinds=['movie','series'];
- const lists=await Promise.allSettled(kinds.map(async kind=>{
-  const url=providers['Streaming ES']+'/catalog/'+kind+'/estrenos-streaming-es.json';
-  const res=await fetch(url,{signal,credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'});
-  if(!res.ok)throw Error();
-  const items=parse(await res.json(),kind);
-  if(!items.length)throw Error();
-  return items;
- }));
- clearTimeout(timer);
- if(version!==request)return;
- const notices=[];
- const [movies,shows]=lists.map((r,j)=>{
-  if(r.status==='fulfilled')return r.value;
-  const previous=active?.items.filter(x=>x.kind===kinds[j])||[];
-  notices.push((j?'Series':'Películas')+(previous.length?' · última copia disponible. ':' · fuente no disponible. '));
-  return previous;
- });
- const items=[];
- for(let n=0;n<Math.max(movies.length,shows.length);n++){
-  if(movies[n])items.push(movies[n]);
-  if(shows[n])items.push(shows[n]);
+ if(!append){offset=0;active=null;grid.replaceChildren()}
+ byId('more').hidden=true;
+ if(page==='watchlist'){
+  active={items:pending(),provider:'Este navegador',time:Date.now()};render();return;
  }
- active={items,warning:notices.join(''),provider:'Streaming ES',time:Date.now()};
+ const specs=plan();
+ statusLine.textContent='Consultando '+[...new Set(specs.map(x=>x[0]))].join(' y ')+'…';
+ const notices=new Set();
+ const results=await Promise.all(specs.map(async ([p,k,id,extra])=>{
+  const url=providers[p]+'/catalog/'+k+'/'+id+(extra?'/'+extra:'')+'.json';
+  const prev=cache.get(url);
+  if(!force&&prev&&Date.now()-prev.time<ttl)return prev.items;
+  try{
+   const entries=parse(await json(url,signal),k);
+   if(signal.aborted)return [];
+   if(!entries.length&&prev?.items.length)throw Error();
+   if(cache.size>=100)cache.delete(cache.keys().next().value);
+   cache.set(url,{time:Date.now(),items:entries});
+   return entries;
+  }catch{
+   notices.add(p+(prev?' · última copia disponible':' · sin respuesta'));
+   return prev?.items||[];
+  }
+ }));
+ if(version!==request)return;
+ const items=append?[...active.items]:[],seen=new Set(items.map(keyOf)),before=items.length;
+ const limit=page==='top10'&&!query?10:Math.max(...results.map(a=>a.length));
+ for(let n=0;n<limit;n++)for(const list of results){
+  const m=list[n];if(!m||seen.has(keyOf(m)))continue;
+  seen.add(keyOf(m));items.push(m);
+ }
+ if(query)items.sort((a,b)=>Number(normalize(b.name)===normalize(query))-Number(normalize(a.name)===normalize(query)));
+ const added=items.length-before;
+ const paged=specs.length===1&&!query&&['Streaming ES','Cinemeta','TMDB'].includes(specs[0][0])&&['pelis','series'].includes(page);
+ if(added)offset+=specs[0][0]==='Cinemeta'?50:20;
+ more=paged&&(added>0||append&&notices.size>0);
+ byId('more').hidden=!more;
+ active={items,provider:[...new Set(specs.map(a=>a[0]))].join(' + '),warning:[...notices].join(' · '),time:Date.now()};
  render();
 }
+function selectSection(cat){
+ page=cat;type=cat==='pelis'?'movie':cat==='series'?'series':'all';
+ const input=document.getElementById('searchInput');
+ host.hidden=false;
+ query=input.value.trim();search.value=cat==='watchlist'?query:'';
+ input.placeholder=cat==='watchlist'?'Buscar en pendientes…':'Buscar en Stremio…';
+ byId('section').textContent=titles[cat];
+ byId('hint').textContent=hints[cat];
+ const split=cat==='pelis'||cat==='series';
+ byId('types').hidden=split;
+ source.hidden=!split&&cat!=='colecciones';
+ source.replaceChildren();
+ if(split||cat==='colecciones'){
+  catalogs(split?type:'movie').forEach(([p,label],i)=>{
+   if(!split&&i<12)return;
+   source.add(new Option(label+' · '+p,String(i)));
+  });
+  if(split){
+   for(const [k,v] of Object.entries(genres))source.add(new Option(v+' · Género','genre-'+k));
+   source.value='1';
+  }else for(const [k,v] of Object.entries(topics))source.add(new Option(v+' · Tema','topic-'+k));
+ }
+ for(const k of ['movie','series','all'])byId(k).setAttribute('aria-pressed',String(k===type));
+ updatePending();load();
+}
 async function load(force=false){
- if(host)return loadPremieres(force);
+ if(host)return loadSection(force);
  const version=++request;
  controller?.abort();controller=new AbortController();
  const {signal}=controller,kind=type;
@@ -366,32 +431,43 @@ document.addEventListener('visibilitychange',refreshIfDue);
 setInterval(refreshIfDue,ttl);
 if(!host)switchType('movie');
 else {
- type='all';
- const original=loadCatalog;
- const legacy=document.querySelector('main.container');
- const input=document.getElementById('searchInput'),placeholder=input.placeholder;
- const filters=['all','movie','series'];
- for(const key of filters)byId(key).onclick=()=>{
-  type=key;
-  for(const name of filters)byId(name).setAttribute('aria-pressed',String(name===type));
+ const input=document.getElementById('searchInput');
+ const nav=document.querySelectorAll('button[data-category]');
+ let timer;
+ function change(cat){
+  clearTimeout(timer);
+  currentCategory=cat;
+  input.value='';
+  for(const n of nav)n.classList.toggle('active',n.dataset.category===cat);
+  selectSection(cat);
+ }
+ for(const n of nav)n.onclick=()=>change(n.dataset.category);
+ window.openPalantirSection=cat=>{change(cat);syncAccount()};
+ input.oninput=()=>{
+  clearTimeout(timer);
+  timer=setTimeout(()=>{
+   if(page==='watchlist'){search.value=input.value;render();return}
+   query=input.value.trim();
+   byId('section').textContent=query?'Resultados de Stremio':titles[page];
+   byId('hint').textContent=query?'Búsqueda en todo el catálogo. Borra el texto para volver a la lista.':hints[page];
+   load();
+  },350);
+ };
+ source.onchange=()=>{
+  clearTimeout(timer);input.value='';query='';
+  byId('section').textContent=titles[page];byId('hint').textContent=hints[page];
+  if(page==='colecciones'){
+   type=source.value.startsWith('topic-')?'movie':'all';
+   byId('types').hidden=type==='movie';
+   for(const k of ['all','movie','series'])byId(k).setAttribute('aria-pressed',String(k===type));
+  }
+  load();
+ };
+ for(const k of ['all','movie','series'])byId(k).onclick=()=>{
+  type=k;
+  for(const name of ['all','movie','series'])byId(name).setAttribute('aria-pressed',String(k===name));
   render();
  };
- currentCategory='estrenos';
- loadCatalog=async function(category,page=1){
-  const show=category==='estrenos';
-  host.hidden=!show;legacy.style.display=show?'none':'';
-  input.placeholder=show?'Buscar en estrenos…':placeholder;
-  if(!show){
-   request++;controller?.abort();
-   const result=original(category,page);
-   if(category==='novedades')document.getElementById('sectionTitle').textContent='Archivo de Palantir';
-   return result;
-  }
-  catalogRequest?.abort();
-  search.value=input.value;
-  if(active)render();
-  if(!controller||active||controller.signal.aborted)await loadPremieres();
-  await syncAccount();
- };
+ byId('more').onclick=()=>loadSection(false,true);
 }
 })();

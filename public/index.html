@@ -11,9 +11,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700;800;900&display=swap" rel="stylesheet">
   
-  <!-- HLS.js Video Player Library -->
-  <script defer src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
-  
   <!-- Custom Styles -->
   <link rel="stylesheet" href="/static/css/styles.css?v=ui2">
 </head>
@@ -40,7 +37,7 @@
       <button class="nav-item" data-category="series">
         <span>Series</span>
       </button>
-      <a class="nav-item" style="text-decoration:none;color:var(--accent-gold)" href="/static/stremio.html?v=account1" target="_blank" rel="noopener noreferrer" aria-label="Catálogos de Stremio en otra pestaña">Stremio ↗</a>
+      <a class="nav-item" style="text-decoration:none;color:var(--accent-gold)" href="/static/stremio.html?v=todo2" target="_blank" rel="noopener noreferrer" aria-label="Catálogos de Stremio en otra pestaña">Más listas ↗</a>
       <button class="nav-item" data-category="colecciones">
         <span>Colecciones</span>
       </button>
@@ -48,7 +45,7 @@
         <span>Top 10</span>
       </button>
       <button class="nav-item" data-category="novedades">
-        <span>Archivo</span>
+        <span>Novedades</span>
       </button>
       <button class="nav-item" data-category="watchlist">
         <span>Pendientes <span id="watchlistCountBadge" style="background: var(--accent-gold); color: #000; padding: 2px 7px; border-radius: 10px; font-size: 0.75rem; font-weight: 800; display: none;">0</span></span>
@@ -67,7 +64,7 @@
         <circle cx="11" cy="11" r="8"></circle>
         <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
       </svg>
-      <input type="text" id="searchInput" aria-label="Buscar en el catálogo" placeholder="Buscar película, serie o género...">
+      <input type="text" id="searchInput" aria-label="Buscar en el catálogo" placeholder="Buscar en Stremio…">
     </div>
   </header>
 
@@ -119,22 +116,22 @@ main{margin-top:1.35rem}
 @media(max-width:580px){.types button{padding-inline:.5rem}.tools{gap:.5rem}.types{flex-basis:100%}#refresh{margin:0;width:100%}}
 </style>
 <main>
-<h1>Estrenos en streaming</h1>
-<p>Películas y series recién incorporadas a plataformas en España.</p>
+<h1 id="section">Estrenos en streaming</h1>
+<p id="hint">Películas y series recién incorporadas a plataformas en España.</p>
 <details id="setup"><summary id="providerStatus">Torrentio AD · Cuenta de Palantir</summary>
 <p>La configuración de tu cuenta se carga al iniciar sesión. Se priorizan el castellano de España y 1080p.</p>
 <button id="sync">Volver a sincronizar</button> <a class="action" href="/" id="loginLink" hidden>Iniciar sesión</a><p role="status" id="setupStatus"></p></details>
 <div class="tools">
-<div class="types"><button id="all" aria-pressed="true">Todos</button><button id="movie" aria-pressed="false">Películas</button><button id="series" aria-pressed="false">Series</button></div>
-<select hidden id="source" aria-label="Catálogo"></select>
+<div class="types" id="types"><button id="all" aria-pressed="true">Todos</button><button id="movie" aria-pressed="false">Películas</button><button id="series" aria-pressed="false">Series</button></div>
+<select style="min-width:0;max-width:100%" hidden id="source" aria-label="Catálogo"></select>
 <input hidden type="search" id="search" placeholder="Filtrar esta lista…" aria-label="Filtrar esta lista">
 <button id="refresh">Actualizar</button>
 </div>
 <div role="status" id="status"></div>
-<div id="grid"></div>
+<div id="grid"></div><button hidden id="more" style="margin:1rem auto;display:block">Cargar más</button>
 </main>
 <dialog id="detail"><form method="dialog"><button>Cerrar ✕</button></form>
-<h2 id="title"></h2><p id="info"></p><p id="plot"></p>
+<h2 id="title"></h2><p id="info"></p><p id="plot"></p><button id="saveTitle">+ Guardar en pendientes</button>
 <div id="episodes" class="tools" hidden><select id="season" aria-label="Temporada"></select><select id="episode" aria-label="Episodio"></select></div>
 <div id="message" role="status"></div>
 <div id="controls" hidden><select id="versions" aria-label="Versiones disponibles"></select>
@@ -143,44 +140,6 @@ main{margin-top:1.35rem}
 <a class="action" id="signin" href="/" hidden>Iniciar sesión en Palantir</a>
 <button id="retry" hidden>Volver a consultar</button></dialog>
 </template>
-  <!-- Main Content Container -->
-  <main class="container">
-    <div class="section-header">
-      <h2 class="section-title" id="sectionTitle">Películas de Palantir</h2>
-    </div>
-
-    <!-- Genre Filter Bar -->
-    <div class="genre-filter-bar" id="genreFilterBar">
-      <button class="genre-chip active" data-genre="">Todos</button>
-      <button class="genre-chip" data-genre="Acción">Acción</button>
-      <button class="genre-chip" data-genre="Comedia">Comedia</button>
-      <button class="genre-chip" data-genre="Drama">Drama</button>
-      <button class="genre-chip" data-genre="Terror">Terror</button>
-      <button class="genre-chip" data-genre="Ciencia ficción">Ciencia ficción</button>
-      <button class="genre-chip" data-genre="Animación">Animación</button>
-      <button class="genre-chip" data-genre="Aventura">Aventura</button>
-      <button class="genre-chip" data-genre="Fantasía">Fantasía</button>
-      <button class="genre-chip" data-genre="Crimen">Crimen</button>
-      <button class="genre-chip" data-genre="Documental">Documental</button>
-    </div>
-
-    <!-- Media Cards Grid -->
-    <div class="media-grid" id="mediaGrid">
-      <div class="spinner"></div>
-    </div>
-
-    <!-- Pagination Controls -->
-    <div class="pagination" id="paginationContainer"></div>
-  </main>
-
-  <!-- Details Modal -->
-  <div class="modal-overlay" id="detailModal">
-    <div class="modal-container">
-      <button class="modal-close" id="modalClose" aria-label="Cerrar ficha">✕</button>
-      <div id="modalContent"></div>
-    </div>
-  </div>
-
   <!-- AllDebrid Settings Modal -->
   <div class="modal-overlay" id="settingsModal">
     <div class="modal-container" style="max-width: 520px;">
@@ -236,31 +195,6 @@ main{margin-top:1.35rem}
     </div>
   </div>
 
-  <!-- Video Player Modal Overlay -->
-  <div class="player-overlay" id="playerOverlay">
-    <div class="player-header">
-      <div class="player-title" id="playerTitle">Reproduciendo...</div>
-      <div style="display: flex; gap: 0.6rem; align-items: center;">
-        <button id="transcodeAudioBtn" title="Convertir audio Dolby EAC3 a AAC para oírlo en Chrome" style="background: #10b981; color: white; border: none; padding: 0.4rem 0.9rem; border-radius: 6px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem;">
-          Audio AAC
-        </button>
-        <button id="unmuteAudioBtn" title="Activar/Desactivar Sonido" style="background: rgba(255,255,255,0.1); color: white; border: 1px solid rgba(255,255,255,0.25); padding: 0.4rem 0.8rem; border-radius: 6px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem;">
-          Sonido
-        </button>
-        <button id="openInNewTabBtn" title="Abrir transmisión directa en nueva pestaña" style="background: #3b82f6; color: white; border: none; padding: 0.4rem 0.9rem; border-radius: 6px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem;">
-          Nueva pestaña
-        </button>
-        <button id="vlcPlayerHeaderBtn" title="Abrir transmisión en VLC Media Player" style="background: #ea580c; color: white; border: none; padding: 0.4rem 0.9rem; border-radius: 6px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem;">
-          Abrir en VLC
-        </button>
-        <button class="modal-close" id="playerClose" aria-label="Cerrar reproductor">✕</button>
-      </div>
-    </div>
-    <div class="video-container">
-      <video id="videoPlayer" controls autoplay></video>
-    </div>
-  </div>
-
   <!-- Login Screen Modal Overlay -->
   <div class="login-overlay active" id="loginOverlay">
     <div class="login-card">
@@ -302,7 +236,7 @@ main{margin-top:1.35rem}
   </div>
 
   <!-- App JavaScript -->
-  <script defer src="/static/js/app.js?v=account1"></script>
-<script defer src="/static/catalogos.js?v=estrenos1"></script>
+  <script defer src="/static/cuenta.js?v=2"></script>
+<script defer src="/static/catalogos.js?v=todo2"></script>
 </body>
 </html>
