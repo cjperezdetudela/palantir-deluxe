@@ -37,7 +37,7 @@
       <button class="nav-item" data-category="series">
         <span>Series</span>
       </button>
-      <a class="nav-item" style="text-decoration:none;color:var(--accent-gold)" href="/static/stremio.html?v=library1" target="_blank" rel="noopener noreferrer" aria-label="Catálogos de Stremio en otra pestaña">Más listas ↗</a>
+      <a class="nav-item" style="text-decoration:none;color:var(--accent-gold)" href="/static/stremio.html?v=iosplay2" target="_blank" rel="noopener noreferrer" aria-label="Catálogos de Stremio en otra pestaña">Más listas ↗</a>
       <button class="nav-item" data-category="colecciones">
         <span>Colecciones</span>
       </button>
@@ -137,6 +137,7 @@ main{margin-top:1.35rem}
 <p role="status" id="syncWarning" style="color:#ffcb78"></p><div id="message" role="status"></div>
 <div id="controls" hidden><select id="versions" aria-label="Versiones disponibles"></select>
 <button class="action" id="play">▶ Reproducir en Palantir</button> <button hidden id="restart">Desde el principio</button></div>
+<div id="iosHelp" hidden><p id="formatHint"></p><button id="nextVersion">Probar otra versión</button> <button id="vlcIos">Abrir en VLC</button><p style="font-size:.85rem">VLC requiere la app instalada y recibe el enlace privado. El progreso fuera de Palantir no se sincroniza.</p></div>
 <video id="screen" controls playsinline preload="none" hidden></video>
 <a class="action" id="signin" href="/" hidden>Iniciar sesión en Palantir</a>
 <button id="retry" hidden>Volver a consultar</button></dialog>
@@ -238,6 +239,6 @@ main{margin-top:1.35rem}
 
   <!-- App JavaScript -->
   <script defer src="/static/cuenta.js?v=2"></script>
-<script defer src="/static/catalogos.js?v=library1"></script>
+<script defer src="/static/catalogos.js?v=iosplay2"></script>
 </body>
 </html>

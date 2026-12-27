@@ -60,12 +60,24 @@ function versionInfo(text){
  const quality=/\b(1080[pi]?|full[ ._-]?hd|fhd)\b/.test(t)?0:/\b720p?\b/.test(t)?1:/\b(4k|2160p?|uhd)\b/.test(t)?2:3;
  return {language,quality};
 }
+const ios=typeof navigator!=='undefined'&&(/iPhone|iPad|iPod/.test(navigator.userAgent)||navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+function formatScore(label){
+ const bad=/\b(mkv|avi|webm|wmv|divx|xvid|av1|vp9|dts|truehd)\b/i.test(label);
+ const mp4=/\b(mp4|m4v|mov|m3u8)\b/i.test(label);
+ const avc=/\b(avc|[hx][. -]?264)\b/i.test(label);
+ return bad?4:mp4&&avc?0:mp4?1:avc?2:3;
+}
 function priority(a,b){
+ if(ios){
+  const group=v=>v.language<2?0:v.language;
+  const diff=group(a)-group(b)||a.format-b.format;
+  if(diff)return diff;
+ }
  return a.language-b.language||a.quality-b.quality||Number(!!b.torrentio)-Number(!!a.torrentio);
 }
 function rankSources(entries){
  for(const entry of entries){
-  Object.assign(entry,versionInfo(entry.label));
+  entry.format=formatScore(entry.label);Object.assign(entry,versionInfo(entry.label));
   const prefix=['Castellano','Español · variante sin confirmar','Latino','Idioma sin confirmar'][entry.language];
   const res=['1080','720p','4K',''][entry.quality];
   entry.label=[prefix,res,entry.label].filter(Boolean).join(' · ');
@@ -114,7 +126,10 @@ window.addEventListener('storage',e=>{
  }
 });
 window.addEventListener('pageshow',()=>syncAccount());
+let startupTimer;
 function stopMedia(){
+ clearTimeout(startupTimer);startupTimer=null;
+ video.onwaiting=video.onstalled=video.ontimeupdate=null;
  saveProgress(video.ended);tracking=null;
  video.onloadedmetadata=video.ontimeupdate=video.onpause=video.onseeked=video.onended=null;
  video.onerror=null;video.onplaying=null;
@@ -122,7 +137,7 @@ function stopMedia(){
 }
 function resetPlayback(){
  session++;job?.abort();job=new AbortController();stopMedia();
- choices=[];versions.replaceChildren();byId('controls').hidden=true;message.textContent='';
+ choices=[];byId('iosHelp').hidden=true;versions.replaceChildren();byId('controls').hidden=true;message.textContent='';
  return session;
 }
 async function json(url,signal){
@@ -234,31 +249,81 @@ async function findVersions(partial=false){
   return;
  }
  choices.forEach((v,i)=>versions.add(new Option((i+1)+' · '+v.label,i)));
- updateResume();byId('controls').hidden=false;
+ updateResume();byId('controls').hidden=false;formatHint();
  message.textContent=addonIssue+(partial?'Algunas fuentes no han respondido. ':'')+'Prioridad: castellano y 1080p. Comprueba el audio al reproducir.';
 }
 function cancelPlay(){
  session++;job?.abort();job=new AbortController();stopMedia();message.textContent='';
 }
-async function playHere(restart=false){
+function formatHint(){
+ const current=choices[Number(versions.value)];
+ byId('iosHelp').hidden=!ios||!current;
+ if(!ios||!current)return;
+ byId('nextVersion').hidden=choices.length<2;
+ const hint=current.format===4?'Esta versión puede ser incompatible con Safari. Busca MP4 con H.264.':current.format<=1?'Versión MP4 o HLS detectada.':'No se ha podido confirmar el formato. Se recomienda MP4 con H.264.';
+ byId('formatHint').textContent=hint+(choices.length===1?' Solo hay una versión disponible.':'');
+}
+byId('nextVersion').onclick=()=>{
+ if(choices.length<2)return;
+ versions.value=String((Number(versions.value)+1)%choices.length);
+ formatHint();playHere();
+};
+byId('vlcIos').onclick=()=>{
+ const choice=choices[Number(versions.value)];
+ if(!ios||!choice||!confirm('¿Enviar el enlace privado de esta versión a VLC? Palantir no recibirá el progreso de esa reproducción.'))return;
+ cancelPlay();
+ message.textContent='Si VLC no se abre, comprueba que esté instalado.';
+ location.href='vlc-x-callback://x-callback-url/stream?url='+encodeURIComponent(choice.url);
+};
+async function playHere(restart=false,attempt=0){
  const choice=choices[Number(versions.value)];
  if(!choice)return;
  cancelPlay();
  const ticket=session,signal=job.signal;
  message.textContent='Preparando el vídeo…';
+ function fail(reason){
+   if(ticket!==session)return;
+   const next=Number(versions.value)+1;
+   const retry=ios&&tracking&&!tracking.started&&attempt<2&&choices[next]&&choices[next].language===choice.language;
+   cancelPlay();
+   if(retry){
+    versions.value=String(next);formatHint();playHere(restart,attempt+1);return;
+   }
+   message.textContent=reason+(choices.length>1?' Elige otra versión.':' Vuelve a consultar la ficha.');
+  }
  try{
   const src=choice.url;
   if(!src)throw Error();
   trackVideo(restart);video.hidden=false;
-  video.onerror=()=>{if(ticket===session&&video.error)message.textContent='El navegador no puede leer esta versión. Prueba otra fuente o formato.'};
-  video.onplaying=()=>{if(ticket===session&&tracking){tracking.started=true;message.textContent='Reproduciendo en Palantir'}};
+  function monitor(){
+   clearTimeout(startupTimer);
+   const pos=video.currentTime;
+   startupTimer=setTimeout(()=>{
+    if(ticket!==session||video.ended)return;
+    if(document.hidden){monitor();return}
+    if(tracking?.started&&video.paused){startupTimer=null;return}
+    if(video.currentTime>pos+0.2){monitor();return}
+    fail('El vídeo lleva 20 segundos sin avanzar.');
+   },20000);
+   startupTimer?.unref?.();
+  }
+  video.onerror=()=>{
+   if(ticket!==session||!video.error)return;
+   fail(({2:'Se interrumpió la conexión con el vídeo.',3:'El dispositivo no puede decodificar este vídeo.',4:'El formato o el enlace no es compatible.'})[video.error.code]||'No se ha podido abrir el vídeo.');
+  };
+  video.onwaiting=video.onstalled=()=>{if(ticket===session&&!video.paused){message.textContent='Cargando vídeo…';if(!startupTimer)monitor()}};
+  video.onplaying=()=>{if(ticket===session&&tracking){tracking.started=true;message.textContent='Reproduciendo en Palantir';monitor()}};
+  monitor();
   video.src=src;video.scrollIntoView({block:'nearest'});
   await video.play();
  }catch(err){
-  if(ticket===session)message.textContent=err.name==='NotAllowedError'?'Pulsa ▶ en el vídeo para empezar.':'No se pudo iniciar esta versión. Prueba otra fuente.';
+  if(ticket!==session)return;
+  clearTimeout(startupTimer);startupTimer=null;
+  if(err.name==='NotAllowedError'){message.textContent='Pulsa ▶ en el vídeo para empezar.';return}
+  fail(err.name==='NotSupportedError'?'El navegador no admite este formato o enlace.':'No se pudo iniciar esta versión.');
  }
 }
-versions.onchange=cancelPlay;byId('play').onclick=()=>playHere();byId('restart').onclick=()=>playHere(true);
+versions.onchange=()=>{cancelPlay();formatHint();updateResume()};byId('play').onclick=()=>playHere();byId('restart').onclick=()=>playHere(true);
 byId('detail').onclose=()=>{resetPlayback();selected=null;metadata=null};
 byId('retry').onclick=()=>detail(selected);
 function render(){
