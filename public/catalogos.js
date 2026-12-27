@@ -130,7 +130,7 @@ async function json(url,signal){
  signal.addEventListener('abort',cancel,{once:true});
  const timer=setTimeout(cancel,25000);
  try{
- const r=await fetch(url,{signal:timeout.signal,credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error'});
+ const r=await fetch(url,{signal:timeout.signal,credentials:'same-origin',cache:'no-store',referrerPolicy:'no-referrer',redirect:url.startsWith(providers.Cinemeta+'/catalog/')?'follow':'error'});
  if(!r.ok)throw Error(String(r.status));
  return await r.json();
  }finally{clearTimeout(timer);signal.removeEventListener("abort",cancel)}
@@ -354,6 +354,11 @@ async function loadSection(force=false,append=false){
       if(!entries.length&&!offset)throw Error();
      }catch(error){
       if(signal.aborted)throw error;
+      if(genre==='Horror'&&!offset){
+       const horror=providers.Horror+'/catalog/'+k+'/h-sp-trending-'+(k==='movie'?'m':'s')+'.json';
+       entries=parse(await json(horror,signal),k);
+       if(entries.length){notices.add('Tendencias de Horror');return entries}
+      }
       const data=await json(base+(offset?'/skip='+offset:'')+'.json',signal);
       entries=parse({metas:data.metas.filter(m=>m.genres?.includes(genre))},k);
       if(!entries.length)throw error;
