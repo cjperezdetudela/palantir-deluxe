@@ -46,7 +46,8 @@ function parse(data,kind){
  if(data.metas.length&&!items.length)throw Error('Sin fichas válidas');
  return items;
 }
-const video=byId('screen'),message=byId('message'),versions=byId('versions'),season=byId('season'),episode=byId('episode');
+let video=byId('screen'),engine=null,engineReady;
+const message=byId('message'),versions=byId('versions'),season=byId('season'),episode=byId('episode');
 let session=0,job,addon='',selected,choices=[],metadata;
 function safeURL(raw){
  try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}
@@ -133,7 +134,13 @@ function stopMedia(){
  saveProgress(video.ended);tracking=null;
  video.onloadedmetadata=video.ontimeupdate=video.onpause=video.onseeked=video.onended=null;
  video.onerror=null;video.onplaying=null;
- video.pause();video.removeAttribute('src');video.load();video.hidden=true;
+ video.pause();video.hidden=true;
+ if(engine){
+  const old=engine,oldVideo=video;engine=null;
+  video=oldVideo.cloneNode(false);video.removeAttribute('src');
+  video.removeAttribute('disableremoteplayback');oldVideo.replaceWith(video);
+  old.destroy().catch(()=>{});
+ }else{video.removeAttribute('src');video.load()}
 }
 function resetPlayback(){
  session++;job?.abort();job=new AbortController();stopMedia();
@@ -257,6 +264,7 @@ function cancelPlay(){
 }
 function formatHint(){
  const current=choices[Number(versions.value)];
+ byId('compatible').hidden=!current||!(window.ManagedMediaSource||window.MediaSource);
  byId('iosHelp').hidden=!ios||!current;
  if(!ios||!current)return;
  byId('nextVersion').hidden=choices.length<2;
@@ -275,7 +283,20 @@ byId('vlcIos').onclick=()=>{
  message.textContent='Si VLC no se abre, comprueba que esté instalado.';
  location.href='vlc-x-callback://x-callback-url/stream?url='+encodeURIComponent(choice.url);
 };
-async function playHere(restart=false,attempt=0){
+function loadEngine(){
+ if(!engineReady)engineReady=new Promise((resolve,reject)=>{
+  const script=document.createElement('script');
+  script.src='https://cdn.jsdelivr.net/npm/shaka-player@5.4.0/dist/shaka-player.experimental.js';
+  script.crossOrigin='anonymous';script.referrerPolicy='no-referrer';
+  script.integrity='sha384-GU3Y9JbauIOhDuFhB3yh6LiRk6PDQVpwwVKAdnf8s/U51e4ZiiQAg/nKOLfouyKV';
+  script.onload=()=>{try{window.shaka.polyfill.installAll();resolve(window.shaka)}catch(e){reject(e)}};
+  script.onerror=()=>{engineReady=null;reject(Error('engine'))};
+  document.head.append(script);
+ });
+ return engineReady;
+}
+byId('compatible').onclick=()=>playHere(false,0,true);
+async function playHere(restart=false,attempt=0,compat=false){
  const choice=choices[Number(versions.value)];
  if(!choice)return;
  cancelPlay();
@@ -284,6 +305,9 @@ async function playHere(restart=false,attempt=0){
  function fail(reason){
    if(ticket!==session)return;
    const next=Number(versions.value)+1;
+   if(ios&&!compat&&tracking&&!tracking.started&&choice.format>=2&&(window.ManagedMediaSource||window.MediaSource)){
+    playHere(restart,attempt,true);return;
+   }
    const retry=ios&&tracking&&!tracking.started&&attempt<2&&choices[next]&&choices[next].language===choice.language;
    cancelPlay();
    if(retry){
@@ -314,12 +338,34 @@ async function playHere(restart=false,attempt=0){
   video.onwaiting=video.onstalled=()=>{if(ticket===session&&!video.paused){message.textContent='Cargando vídeo…';if(!startupTimer)monitor()}};
   video.onplaying=()=>{if(ticket===session&&tracking){tracking.started=true;message.textContent='Reproduciendo en Palantir';monitor()}};
   monitor();
-  video.src=src;video.scrollIntoView({block:'nearest'});
+  video.scrollIntoView({block:'nearest'});
+  if(compat){
+   message.textContent='Abriendo en modo MKV…';
+   const api=await loadEngine();
+   if(ticket!==session)return;
+   if(!api.Player.isBrowserSupported()){fail('Este navegador no admite el modo MKV.');return}
+   const player=engine=new api.Player();
+   video.disableRemotePlayback=true;
+   video.onloadedmetadata=null;
+   player.configure({preferredAudio:[{language:'es'}],streaming:{bufferingGoal:15,rebufferingGoal:2,bufferBehind:15}});
+   const start=restart?0:resumable()?.position||0;
+   await player.attach(video);
+   if(ticket!==session)return;
+   await player.load(src,start,'video/x-matroska');
+   if(ticket!==session)return;
+   player.addEventListener('error',e=>{
+    if(ticket===session&&e.detail.severity===2)fail('Se ha interrumpido la reproducción en modo MKV.');
+   });
+  }else video.src=src;
   await video.play();
  }catch(err){
   if(ticket!==session)return;
   clearTimeout(startupTimer);startupTimer=null;
   if(err.name==='NotAllowedError'){message.textContent='Pulsa ▶ en el vídeo para empezar.';return}
+  if(compat){
+   fail(err.category===1?'El modo MKV no ha podido leer el vídeo desde el proveedor.':err.message==='engine'?'No se ha podido cargar el módulo MKV.':'El modo MKV no ha podido abrir este archivo.');
+   return;
+  }
   fail(err.name==='NotSupportedError'?'El navegador no admite este formato o enlace.':'No se pudo iniciar esta versión.');
  }
 }
