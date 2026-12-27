@@ -651,6 +651,75 @@ def login(req: LoginRequest):
                       httponly=True, secure=True, samesite="strict", path="/")
     return result
 
+# Private, account-scoped replication of watchlist and player checkpoints.
+from typing import Literal
+from pydantic import Field
+import hashlib
+
+class LibraryItem(BaseModel):
+    kind: Literal['movie','series']
+    id: str = Field(pattern=r'^(tt[0-9]+|tmdb:[0-9]+)$', max_length=50)
+    tmdb: str = Field(default='',pattern=r'^[0-9]{0,15}$')
+    name: str = Field(max_length=350)
+    year: str = Field(default='',max_length=32)
+    rating: str = Field(default='',max_length=16)
+    poster: str = Field(default='',pattern=r'^(https://[^@?#]+)?$',max_length=1024)
+
+class LibraryRow(BaseModel):
+    item: LibraryItem
+    list: Literal['progress','saved']
+    uid: str = Field(pattern=r'^[a-f0-9-]{36}$')
+    stamp: int = Field(ge=1)
+    deleted: bool = False
+    season: int = Field(default=0,ge=0,le=99999)
+    episode: int = Field(default=0,ge=0,le=999999)
+    position: int = Field(default=0,ge=0,le=604800)
+    duration: int = Field(default=0,ge=0,le=604800)
+
+class LibrarySync(BaseModel):
+    scope: str = Field(max_length=64)
+    generation: str = Field(max_length=64)
+    revision: str = Field(default='',max_length=64)
+    rows: list[LibraryRow] = Field(max_length=40)
+
+def library_identity(row):
+    m = row.item
+    return row.list+':'+m.kind+':'+('tmdb:'+m.tmdb if m.tmdb else m.id)
+
+def library_store(scope, rows, revision):
+    db = sqlite3.connect(os.environ.get('PALANTIR_LIBRARY_PATH','/tmp/palantir-library.sqlite3'),timeout=8)
+    try:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS library_meta(scope TEXT PRIMARY KEY, generation TEXT NOT NULL)')
+            db.execute('INSERT OR IGNORE INTO library_meta VALUES(?,?)',(scope,secrets.token_hex(16)))
+            generation = db.execute('SELECT generation FROM library_meta WHERE scope=?',(scope,)).fetchone()[0]
+            db.execute('CREATE TABLE IF NOT EXISTS library_rows(scope TEXT, identity TEXT, stamp INTEGER, uid TEXT, data TEXT, PRIMARY KEY(scope,identity))')
+            for row in rows:
+                db.execute("""INSERT INTO library_rows VALUES (?,?,?,?,?)
+                   ON CONFLICT(scope,identity) DO UPDATE SET stamp=excluded.stamp, uid=excluded.uid,data=excluded.data
+                   WHERE (excluded.stamp,excluded.uid) > (library_rows.stamp,library_rows.uid)""",
+                   (scope,library_identity(row),row.stamp,row.uid,row.model_dump_json()))
+            version=hashlib.sha256(generation.encode())
+            for uid, in db.execute('SELECT uid FROM library_rows WHERE scope=? ORDER BY identity',(scope,)):
+                version.update(uid.encode())
+            digest=version.hexdigest()
+            data=[] if digest==revision and not rows else [json.loads(r[0]) for r in db.execute('SELECT data FROM library_rows WHERE scope=?',(scope,))]
+        return {'scope':scope,'generation':generation,'revision':digest,'rows':data}
+    finally:
+        db.close()
+
+@app.post('/api/account/library')
+def sync_library(req: LibrarySync, request: Request):
+    if not has_session(request):
+        raise HTTPException(401,'Inicia sesión')
+    scope=hashlib.sha256(('palantir-library:'+APP_USERNAME).encode()).hexdigest()[:32]
+    if req.rows and req.scope!=scope:
+        raise HTTPException(409,'Vuelve a iniciar sesión')
+    if any(r.stamp>time.time()*1000+300000 for r in req.rows):
+        raise HTTPException(400,'Revisa el reloj del dispositivo')
+    return library_store(scope,req.rows,req.revision)
+
 @app.get("/api/auth/check")
 def check_auth(request: Request):
     return {"authenticated":has_session(request)}
