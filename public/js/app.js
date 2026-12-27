@@ -5,6 +5,7 @@ let currentGenre = '';
 let hlsPlayer = null;
 
 document.addEventListener('DOMContentLoaded', () => {
+  setupLoginForm();
   initAuth();
   initNav();
   initSearch();
@@ -26,7 +27,7 @@ async function initAuth() {
 
   if (token) {
     try {
-      const resp = await fetch(`/api/auth/check?token=${encodeURIComponent(token)}`);
+      const resp = await fetch('/api/auth/check');
       const data = await resp.json();
       if (data.authenticated) {
         if (loginOverlay) loginOverlay.classList.remove('active');
@@ -41,7 +42,6 @@ async function initAuth() {
 
   if (loginOverlay) loginOverlay.classList.add('active');
   if (logoutBtn) logoutBtn.style.display = 'none';
-  setupLoginForm();
 }
 
 function setupLoginForm() {
@@ -716,7 +716,7 @@ async function playLink(linkStr, title) {
     const isUnlocked = data.debrid_unlocked;
     currentStreamUrl = streamUrl;
     
-    console.log('Stream desofuscado:', streamUrl);
+
     playerTitle.textContent = `${title}`;
 
     const isHoster = streamUrl.includes('1fichier.com') || streamUrl.includes('uptobox.com') || streamUrl.includes('rapidgator.net') || streamUrl.includes('mega.nz');
@@ -1008,7 +1008,7 @@ async function loadAlldebridUserInfo(customKey = null) {
   const statusTextEl = document.getElementById('adStatusText');
 
   try {
-    const url = customKey ? `/api/alldebrid/user?apikey=${encodeURIComponent(customKey)}` : '/api/alldebrid/user';
+    const url = "/api/alldebrid/user";
     const resp = await fetch(url);
     if (resp.ok) {
       const data = await resp.json();

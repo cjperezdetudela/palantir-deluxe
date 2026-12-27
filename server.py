@@ -6,7 +6,7 @@ import urllib.parse
 from fastapi import FastAPI, Query, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.middleware.cors import CORSMiddleware
+
 
 # Initialize Kodi Shim environment
 addon_dir = os.path.abspath(os.path.join("extracted_plugin.video.palantir3", "plugin.video.palantir3"))
@@ -30,14 +30,6 @@ if not os.path.exists(db_path) and os.path.exists(zip_path):
     print("[SERVER STARTUP] Base de datos descompactada correctamente.")
 
 app = FastAPI(title="Palantir Deluxe API", version="1.0.0")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 DB_PATH = os.path.abspath(os.path.join("kodi_data", "profile", "addon_data", "script.module", "settings.xml"))
 
@@ -595,15 +587,43 @@ def get_novedades(
         "items": items
     }
 
-import hashlib
 import secrets
 
 APP_USERNAME = os.environ.get("APP_USERNAME", "yinfu1984")
-APP_PASSWORD = os.environ.get("APP_PASSWORD", "Antonioo1838*")
-AUTH_SECRET = "palantir_deluxe_secret_key_2026"
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 
-def generate_user_token(username: str) -> str:
-    return hashlib.sha256(f"{username}:{AUTH_SECRET}".encode('utf-8')).hexdigest()
+
+import hmac
+import time
+
+COOKIE = "__Host-palantir"
+AGE = 30 * 86400
+def sign_session(payload):
+    return hmac.digest(APP_PASSWORD.encode(), (APP_USERNAME + ":" + payload).encode(), "sha256").hex()
+
+def has_session(request):
+    if not APP_PASSWORD:
+        return False
+    value = request.cookies.get(COOKIE, "")
+    try:
+        expiry, nonce, signature = value.split(".")
+        return (int(expiry) > time.time() and
+                secrets.compare_digest(sign_session(expiry + "." + nonce), signature))
+    except (ValueError, TypeError):
+        return False
+
+@app.middleware("http")
+async def account_boundary(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/"):
+        if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+            return JSONResponse({"detail": "Origen no permitido"}, status_code=403)
+        if path not in ("/api/auth/login", "/api/auth/check", "/api/auth/logout", "/api/placeholder") and not has_session(request):
+            return JSONResponse({"detail": "Inicia sesión"}, status_code=401)
+    result = await call_next(request)
+    if path.startswith("/api/") or path.endswith(".html") or path == "/":
+        result.headers["Cache-Control"] = "private, no-store"
+    return result
 
 from pydantic import BaseModel
 
@@ -621,30 +641,39 @@ class AllDebridCheckPinRequest(BaseModel):
 
 @app.post("/api/auth/login")
 def login(req: LoginRequest):
-    user_clean = req.username.strip()
-    pass_clean = req.password.strip()
-    
-    if user_clean == APP_USERNAME and pass_clean == APP_PASSWORD:
-        token = generate_user_token(user_clean)
-        return {
-            "status": "success",
-            "message": "Sesión iniciada correctamente",
-            "token": token,
-            "username": user_clean
-        }
-    else:
-        raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos")
+    if not APP_PASSWORD:
+        raise HTTPException(503, "Falta la contraseña privada del servicio")
+    if req.username.strip()!=APP_USERNAME or not secrets.compare_digest(req.password.strip().encode(), APP_PASSWORD.encode()):
+        raise HTTPException(401, "Usuario o contraseña incorrectos")
+    payload = str(int(time.time()) + AGE) + "." + secrets.token_hex(24)
+    result = JSONResponse({"status":"success", "username":APP_USERNAME, "token":"session"})
+    result.set_cookie(COOKIE, payload + "." + sign_session(payload), max_age=AGE,
+                      httponly=True, secure=True, samesite="strict", path="/")
+    return result
 
 @app.get("/api/auth/check")
-def check_auth(token: str = Query(None)):
-    expected_token = generate_user_token(APP_USERNAME)
-    if token and token == expected_token:
-        return {"authenticated": True, "username": APP_USERNAME}
-    return {"authenticated": False}
+def check_auth(request: Request):
+    return {"authenticated":has_session(request)}
 
 @app.post("/api/auth/logout")
 def logout():
-    return {"status": "success", "message": "Sesión cerrada"}
+    result = JSONResponse({"status":"success"})
+    result.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+    return result
+
+@app.get("/api/account/torrentio")
+def account_torrentio(request: Request):
+    if not has_session(request):
+        raise HTTPException(401)
+    manifest = os.environ.get("TORRENTIO_AD_MANIFEST","").strip()
+    if manifest.startswith("stremio://"):
+        manifest = "https://" + manifest[len("stremio://"):]
+    if not manifest:
+        return {"manifest": None}
+    if not (manifest.startswith("https://torrentio.strem.fun/") and manifest.endswith("/manifest.json")
+            and "alldebrid" in manifest.lower() and not any(x in manifest for x in ("?", "#", "\r", "\n"))):
+        raise HTTPException(503, "Configuración no válida")
+    return {"manifest":manifest}
 
 @app.get("/api/settings/alldebrid")
 def get_alldebrid_settings():
@@ -772,12 +801,9 @@ def unlock_with_alldebrid(target_url: str, apikey: str):
             if res.get("status") == "success":
                 data_obj = res.get("data", {})
                 dl = data_obj.get("link") or data_obj.get("download")
-                print(f"[ALLDEBRID UNLOCK SUCCESS] {target_url} -> {dl}")
                 return dl
-            else:
-                print(f"[ALLDEBRID UNLOCK FAIL] {res}")
     except Exception as e:
-        print(f"[ALLDEBRID UNLOCK ERROR] {e}")
+        pass
     return None
 
 @app.get("/api/resolve")
@@ -799,7 +825,6 @@ def resolve_stream(link: str):
         if enabled and apikey and resolved_url:
             unlocked = unlock_with_alldebrid(resolved_url, apikey)
             if unlocked:
-                print(f"[ALLDEBRID] Unlocked stream successfully: {unlocked}")
                 resolved_url = unlocked
                 debrid_unlocked_flag = True
             
@@ -810,8 +835,7 @@ def resolve_stream(link: str):
             "debrid_unlocked": debrid_unlocked_flag
         }
     except Exception as e:
-        print(f"[RESOLVE ERROR] {e}")
-        raise HTTPException(status_code=500, detail=f"Error resolviendo enlace: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error resolviendo enlace")
 
 import subprocess
 
@@ -843,11 +867,9 @@ def play_in_vlc(req: PlayVlcRequest):
             try:
                 subprocess.Popen([p, target_url])
                 launched = True
-                print(f"[VLC LAUNCH SUCCESS] {p} -> {target_url}")
                 break
-            except Exception as e:
-                print(f"[VLC LAUNCH ERROR] {p}: {e}")
-                
+            except Exception:
+                continue
     if not launched:
         try:
             os.system(f'start vlc "{target_url}"')
@@ -877,7 +899,6 @@ def transcode_stream(url: str):
         target_url = urllib.parse.unquote(target_url)
         
     target_url = urllib.parse.quote(target_url, safe=':/?&=#')
-    print(f"[TRANSCODE TARGET URL FIXED] {target_url}")
 
     ffmpeg_paths = [
         "ffmpeg",
@@ -934,8 +955,7 @@ def transcode_stream(url: str):
         )
     except Exception as e:
         import traceback
-        print(f"[TRANSCODE ERROR] {traceback.format_exc()}")
-        raise HTTPException(status_code=500, detail=f"Error transcodificando audio: {str(e)}")
+        raise HTTPException(status_code=500, detail="Error transcodificando audio")
 
 public_dir = os.path.abspath("public")
 os.makedirs(public_dir, exist_ok=True)
@@ -952,3 +972,4 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8000))
     uvicorn.run("server:app", host="0.0.0.0", port=port, reload=False)
+
