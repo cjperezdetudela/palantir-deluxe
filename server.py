@@ -686,28 +686,39 @@ def library_identity(row):
     m = row.item
     return row.list+':'+m.kind+':'+('tmdb:'+m.tmdb if m.tmdb else m.id)
 
+import requests
+
+LIBRARY_ENDPOINT = 'https://pnwvpyupgqwwwkjacimt.supabase.co/rest/v1/rpc/palantir_sync'
+LIBRARY_PUBLIC_KEY = 'sb_publishable_e5oBehB3Y4Y2joSwrlrAIA_be5xutIK'
+LIBRARY_TOKEN = os.environ.get('PALANTIR_LIBRARY_TOKEN','').strip()
+
+if len(LIBRARY_TOKEN)>=32:
+    # Non-secret registration fingerprint. The token stays in Render.
+    print('Library fingerprint:',hashlib.sha256(LIBRARY_TOKEN.encode()).hexdigest(),flush=True)
+
 def library_store(scope, rows, revision):
-    db = sqlite3.connect(os.environ.get('PALANTIR_LIBRARY_PATH','/tmp/palantir-library.sqlite3'),timeout=8)
+    if len(LIBRARY_TOKEN)<32:
+        raise HTTPException(503,'Configuración de biblioteca pendiente')
+    batch={}
+    for row in rows:
+        key=library_identity(row)
+        prev=batch.get(key)
+        if not prev or (row.stamp,row.uid)>(prev.stamp,prev.uid):
+            batch[key]=row
+    updates=[dict(r.model_dump(),identity=k) for k,r in batch.items()]
     try:
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            db.execute('CREATE TABLE IF NOT EXISTS library_meta(scope TEXT PRIMARY KEY, generation TEXT NOT NULL)')
-            db.execute('INSERT OR IGNORE INTO library_meta VALUES(?,?)',(scope,secrets.token_hex(16)))
-            generation = db.execute('SELECT generation FROM library_meta WHERE scope=?',(scope,)).fetchone()[0]
-            db.execute('CREATE TABLE IF NOT EXISTS library_rows(scope TEXT, identity TEXT, stamp INTEGER, uid TEXT, data TEXT, PRIMARY KEY(scope,identity))')
-            for row in rows:
-                db.execute("""INSERT INTO library_rows VALUES (?,?,?,?,?)
-                   ON CONFLICT(scope,identity) DO UPDATE SET stamp=excluded.stamp, uid=excluded.uid,data=excluded.data
-                   WHERE (excluded.stamp,excluded.uid) > (library_rows.stamp,library_rows.uid)""",
-                   (scope,library_identity(row),row.stamp,row.uid,row.model_dump_json()))
-            version=hashlib.sha256(generation.encode())
-            for uid, in db.execute('SELECT uid FROM library_rows WHERE scope=? ORDER BY identity',(scope,)):
-                version.update(uid.encode())
-            digest=version.hexdigest()
-            data=[] if digest==revision and not rows else [json.loads(r[0]) for r in db.execute('SELECT data FROM library_rows WHERE scope=?',(scope,))]
-        return {'scope':scope,'generation':generation,'revision':digest,'rows':data}
-    finally:
-        db.close()
+        response=requests.post(LIBRARY_ENDPOINT,
+            headers={'apikey':LIBRARY_PUBLIC_KEY,'x-palantir-token':LIBRARY_TOKEN},
+            json={'p_scope':scope,'p_rows':updates,'p_revision':revision},
+            timeout=(3,7),allow_redirects=False)
+        if response.status_code!=200:
+            raise ValueError()
+        data=response.json()
+        if not isinstance(data,dict) or data.get('scope')!=scope or not isinstance(data.get('rows'),list):
+            raise ValueError()
+        return data
+    except (requests.RequestException,ValueError):
+        raise HTTPException(503,'Biblioteca temporalmente no disponible') from None
 
 @app.post('/api/account/library')
 def sync_library(req: LibrarySync, request: Request):
