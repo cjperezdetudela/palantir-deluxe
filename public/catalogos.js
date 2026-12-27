@@ -339,7 +339,28 @@ async function loadSection(force=false,append=false){
   const prev=cache.get(url);
   if(!force&&prev&&Date.now()-prev.time<ttl)return prev.items;
   try{
-   const entries=parse(await json(url,signal),k);
+   let entries;
+   if(p==='Cinemeta'&&extra.startsWith('genre=')){
+    const genre=extra.split('&')[0].slice(6);
+    try{
+     entries=parse(await json(url,signal),k);
+     if(!entries.length&&!offset)throw Error();
+    }catch(error){
+     if(signal.aborted)throw error;
+     const base=providers[p]+'/catalog/'+k+'/'+id;
+     const alternate=offset?base+'/skip='+offset+'&genre='+genre+'.json':base+'/'+extra+'&skip=0.json';
+     try{
+      entries=parse(await json(alternate,signal),k);
+      if(!entries.length&&!offset)throw Error();
+     }catch(error){
+      if(signal.aborted)throw error;
+      const data=await json(base+(offset?'/skip='+offset:'')+'.json',signal);
+      entries=parse({metas:data.metas.filter(m=>m.genres?.includes(genre))},k);
+      if(!entries.length)throw error;
+      notices.add('Género filtrado entre los populares de Cinemeta');
+     }
+    }
+   }else entries=parse(await json(url,signal),k);
    if(signal.aborted)return [];
    if(!entries.length&&prev?.items.length)throw Error();
    if(cache.size>=100)cache.delete(cache.keys().next().value);
@@ -351,11 +372,22 @@ async function loadSection(force=false,append=false){
   }
  }));
  if(version!==request)return;
- const items=append?[...active.items]:[],seen=new Set(items.map(keyOf)),before=items.length;
+ const items=append?[...active.items]:[],before=items.length;
+ const identities=new Set();
+ function identitiesFor(m){
+  const keys=[keyOf(m),m.kind+':'+m.id];
+  const year=m.year?.match(/^(?:19|20)\d{2}/)?.[0];
+  if(query&&year)keys.push(m.kind+':title:'+normalize(m.name)+':'+year);
+  return keys;
+ }
+ for(const item of items)for(const key of identitiesFor(item))identities.add(key);
  const limit=page==='top10'&&!query?10:Math.max(...results.map(a=>a.length));
  for(let n=0;n<limit;n++)for(const list of results){
-  const m=list[n];if(!m||seen.has(keyOf(m)))continue;
-  seen.add(keyOf(m));items.push(m);
+  const m=list[n];if(!m)continue;
+  const keys=identitiesFor(m);
+  if(keys.some(key=>identities.has(key)))continue;
+  for(const key of keys)identities.add(key);
+  items.push(m);
  }
  if(query)items.sort((a,b)=>Number(normalize(b.name)===normalize(query))-Number(normalize(a.name)===normalize(query)));
  const added=items.length-before;
